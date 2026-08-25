@@ -219,3 +219,14 @@ body {
 .detail-albums .album-edit input { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; }
 .detail-albums .album-edit button { position: static; margin: 0; padding: 6px 8px; font-size: 12px; border: 1px solid #dbeafe; background: #dbeafe; color: #1e40af; }
 .detail-albums .album-edit-toggle { position: absolute; top: auto; bottom: 5px; right: 5px; background: rgba(255,255,255,.92); color: #1e40af; }
+
+/* Dark map theme: recolors the map chrome to match MAP_THEMES.dark. */
+[data-theme='dark'] .atlas-panel { background: rgba(15,23,42,.94); border-color: #1e293b; color: #e2e8f0; }
+[data-theme='dark'] .atlas-header-row h1 { color: #f8fafc; }
+[data-theme='dark'] .atlas-header-row button { color: #93c5fd; }
+[data-theme='dark'] .atlas-header-row button:disabled { color: #64748b; }
+[data-theme='dark'] .map-legend { background: rgba(15,23,42,.94); border: 1px solid #1e293b; color: #e2e8f0; }
+[data-theme='dark'] .map-message { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+[data-theme='dark'] .map-message.error { color: #fca5a5; border-color: #7f1d1d; }
+[data-theme='dark'] .legend-swatch.unlit { background: #334155; }
+[data-theme='dark'] .legend-swatch.lit { background: #3b82f6; }

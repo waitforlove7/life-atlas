@@ -61,8 +61,21 @@ export const STATUS_COLORS: Record<PlaceStatus, string> = {
   studied: '#f97316',
 };
 
-export const UNLIT_COLOR = '#d1d5db';
-export const LIT_COLOR = '#60a5fa';
+export type MapTheme = 'light' | 'dark';
+
+export interface MapThemeColors {
+  background: string;
+  unlit: string;
+  lit: string;
+  outline: string;
+}
+
+export const MAP_THEMES: Record<MapTheme, MapThemeColors> = {
+  light: { background: '#f8fafc', unlit: '#d1d5db', lit: '#60a5fa', outline: '#ffffff' },
+  dark: { background: '#0f172a', unlit: '#334155', lit: '#3b82f6', outline: '#1e293b' },
+};
+
+export const THEME_STORAGE_KEY = 'atlas-theme';
 
 export async function getJson<T>(url: string): Promise<T> {
   let response: Response;

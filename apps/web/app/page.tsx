@@ -7,7 +7,7 @@ import PlaceDetailPanel from './components/PlaceDetailPanel';
 import MapLegend from '../components/MapLegend';
 import StatsPanel from '../components/StatsPanel';
 import { useAtlasMap } from '../hooks/useAtlasMap';
-import { API_URL, getJson, type Place, type StatusBreakdown, type Summary, type TimelinePoint } from '../lib/atlas';
+import { API_URL, THEME_STORAGE_KEY, getJson, type MapTheme, type Place, type StatusBreakdown, type Summary, type TimelinePoint } from '../lib/atlas';
 
 const STATS_STORAGE_KEY = 'atlas-stats-open';
 
@@ -25,6 +25,7 @@ export default function Home() {
   const [timeline, setTimeline] = useState<TimelinePoint[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<MapTheme>('light');
 
   const handleSelectPlace = useCallback((place: Place) => {
     setShowStats(false);
@@ -33,13 +34,21 @@ export default function Home() {
   const handleError = useCallback((message: string) => setError(message), []);
 
   const { mapContainer, level, countryName, provinceName, selectedProvince, loading, showWorld, showProvince } =
-    useAtlasMap({ onSelectPlace: handleSelectPlace, onError: handleError });
+    useAtlasMap({ onSelectPlace: handleSelectPlace, onError: handleError, theme });
 
   const toggleStats = useCallback(() => {
     setSelectedPlace(null);
     setShowStats((prev) => {
       const next = !prev;
       localStorage.setItem(STATS_STORAGE_KEY, String(next));
+      return next;
+    });
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      localStorage.setItem(THEME_STORAGE_KEY, next);
       return next;
     });
   }, []);
@@ -69,6 +78,15 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') {
+      // Restore persisted theme after mount to avoid hydration mismatch.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTheme(stored);
+    }
+  }, []);
+
+  useEffect(() => {
     if (showStats) {
       // Opening the panel loads stats, which sets state synchronously; intentional.
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -77,7 +95,7 @@ export default function Home() {
   }, [showStats, loadStats]);
 
   return (
-    <main className="atlas-shell">
+    <main className="atlas-shell" data-theme={theme}>
       <div ref={mapContainer} id="map" />
 
       <div className="atlas-panel">
@@ -105,6 +123,9 @@ export default function Home() {
           </button>
           <button className="add-place-button" onClick={() => setAddingPlace(true)}>
             + Add Place
+          </button>
+          <button type="button" onClick={toggleTheme} title="Toggle dark map style">
+            {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
         </header>
         <StatsPanel open={showStats} loading={statsLoading} summary={summary} breakdown={breakdown} timeline={timeline} />

@@ -5,11 +5,11 @@ import maplibregl from 'maplibre-gl';
 
 import {
   API_URL,
-  LIT_COLOR,
+  MAP_THEMES,
   STATUS_COLORS,
-  UNLIT_COLOR,
   getJson,
   type CountryStat,
+  type MapTheme,
   type Place,
   type ProvinceStat,
   type SelectedProvince,
@@ -19,6 +19,7 @@ import {
 interface UseAtlasMapOptions {
   onSelectPlace: (place: Place) => void;
   onError: (message: string) => void;
+  theme: MapTheme;
 }
 
 /**
@@ -26,12 +27,18 @@ interface UseAtlasMapOptions {
  * state. The returned mapContainer ref must be attached to the map's <div>,
  * and showWorld/showProvince back the breadcrumb navigation buttons.
  */
-export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
+export function useAtlasMap({ onSelectPlace, onError, theme }: UseAtlasMapOptions) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const markers = useRef<maplibregl.Marker[]>([]);
   const showWorldRef = useRef<() => void>(() => undefined);
   const showProvinceRef = useRef<() => void>(() => undefined);
+  const themeRef = useRef<MapTheme>(theme);
+  const visitedCountriesRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
 
   const [level, setLevel] = useState<ViewLevel>('country');
   const [countryName, setCountryName] = useState('');
@@ -66,6 +73,7 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
       const visitedCountries = countryStats
         .filter((item) => item.visited)
         .map((item) => item.iso_code);
+      visitedCountriesRef.current = visitedCountries;
       const visitedProvinces = new Set(
         provinceStats
           .filter((item) => item.visited)
@@ -74,12 +82,13 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
       let selectedCountryIso = '';
       let selectedCountryName = '';
 
+      const colors = MAP_THEMES[themeRef.current];
       const instance = new maplibregl.Map({
         container,
         style: {
           version: 8,
           sources: {},
-          layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#f8fafc' } }],
+          layers: [{ id: 'background', type: 'background', paint: { 'background-color': colors.background } }],
         } as maplibregl.StyleSpecification,
         center: [20, 20],
         zoom: 1.5,
@@ -186,7 +195,7 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
             type: 'fill',
             source: 'provinces',
             paint: {
-              'fill-color': ['case', ['boolean', ['get', 'visited'], false], LIT_COLOR, UNLIT_COLOR],
+              'fill-color': ['case', ['boolean', ['get', 'visited'], false], colors.lit, colors.unlit],
               'fill-opacity': 0.72,
             },
           } as maplibregl.LayerSpecification);
@@ -194,7 +203,7 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
             id: 'provinces-outline',
             type: 'line',
             source: 'provinces',
-            paint: { 'line-color': '#ffffff', 'line-width': 1 },
+            paint: { 'line-color': colors.outline, 'line-width': 1 },
           } as maplibregl.LayerSpecification);
         }
         selectedCountryIso = isoCode;
@@ -212,7 +221,7 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
           type: 'fill',
           source: 'countries',
           paint: {
-            'fill-color': ['case', ['in', ['get', 'iso_code'], ['literal', visitedCountries]], LIT_COLOR, UNLIT_COLOR],
+            'fill-color': ['case', ['in', ['get', 'iso_code'], ['literal', visitedCountries]], colors.lit, colors.unlit],
             'fill-opacity': 0.76,
           },
         } as maplibregl.LayerSpecification);
@@ -220,7 +229,7 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
           id: 'countries-outline',
           type: 'line',
           source: 'countries',
-          paint: { 'line-color': '#ffffff', 'line-width': 0.8 },
+          paint: { 'line-color': colors.outline, 'line-width': 0.8 },
         } as maplibregl.LayerSpecification);
         instance.on('click', 'countries-fill', async (event: maplibregl.MapLayerMouseEvent) => {
           const props = event.features?.[0]?.properties;
@@ -255,6 +264,35 @@ export function useAtlasMap({ onSelectPlace, onError }: UseAtlasMapOptions) {
       map.current = null;
     };
   }, [onSelectPlace, onError]);
+
+  useEffect(() => {
+    const instance = map.current;
+    if (!instance) return;
+    const colors = MAP_THEMES[theme];
+    if (instance.getLayer('background')) {
+      instance.setPaintProperty('background', 'background-color', colors.background);
+    }
+    if (instance.getLayer('countries-fill')) {
+      instance.setPaintProperty(
+        'countries-fill',
+        'fill-color',
+        ['case', ['in', ['get', 'iso_code'], ['literal', visitedCountriesRef.current]], colors.lit, colors.unlit],
+      );
+    }
+    if (instance.getLayer('countries-outline')) {
+      instance.setPaintProperty('countries-outline', 'line-color', colors.outline);
+    }
+    if (instance.getLayer('provinces-fill')) {
+      instance.setPaintProperty(
+        'provinces-fill',
+        'fill-color',
+        ['case', ['boolean', ['get', 'visited'], false], colors.lit, colors.unlit],
+      );
+    }
+    if (instance.getLayer('provinces-outline')) {
+      instance.setPaintProperty('provinces-outline', 'line-color', colors.outline);
+    }
+  }, [theme]);
 
   return {
     mapContainer,
