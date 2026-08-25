@@ -37,6 +37,11 @@ class AlbumResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class AlbumUpdate(BaseModel):
+    caption: str | None = None
+    taken_at: date | None = None
+
+
 class VisitResponse(BaseModel):
     id: UUID
     visit_date: date

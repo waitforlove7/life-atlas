@@ -60,6 +60,7 @@ If PowerShell blocks `npm.ps1`, use `npm.cmd run dev`.
 | POST | `/places/{id}/visits` | Add a visit record (query parameter `visit_date`) |
 | DELETE | `/places/{id}/visits/{visit_id}` | Remove a visit record |
 | POST | `/places/{id}/albums` | Upload an album image (JPG/PNG/WebP/GIF, up to 10 MB) |
+| PATCH | `/places/{id}/albums/{album_id}` | Update album image info (caption, taken_at) |
 | DELETE | `/places/{id}/albums/{album_id}` | Delete an album image |
 | GET | `/stats/summary` | Summary statistics |
 | GET | `/stats/countries` | Country statistics |

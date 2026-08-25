@@ -1,27 +1,6 @@
 @import 'tailwindcss';
 @import 'maplibre-gl/dist/maplibre-gl.css';
 
-.place-media, .place-tags { padding: 24px 28px; border-top: 1px solid #e2e8f0; }
-.place-media header, .place-tags header { display: flex; align-items: center; justify-content: space-between; }
-.place-media h2, .place-tags h2 { margin: 0; font-size: 18px; }
-.place-media header span { color: #64748b; font-size: 13px; }
-.upload-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin: 16px 0; }
-.upload-form input, .tag-form input { min-width: 0; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; font: inherit; }
-.upload-form button, .tag-form button { border: 0; border-radius: 7px; padding: 8px 11px; background: #2563eb; color: white; font-weight: 600; cursor: pointer; }
-.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
-.album-grid figure { position: relative; margin: 0; overflow: hidden; border: 1px solid #e2e8f0; border-radius: 9px; }
-.album-grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
-.album-grid figcaption { padding: 8px; color: #334155; font-size: 12px; }
-.album-grid figcaption small { display: block; margin-top: 2px; color: #64748b; }
-.album-grid figure > button { position: absolute; top: 6px; right: 6px; border: 0; border-radius: 5px; padding: 4px 6px; background: rgba(255,255,255,.9); color: #b91c1c; font-size: 11px; cursor: pointer; }
-.empty-state { color: #64748b; font-size: 13px; }
-.tag-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0; }
-.tag-list span { display: flex; align-items: center; gap: 5px; border-radius: 99px; padding: 5px 8px 5px 10px; background: #dbeafe; color: #1e40af; font-size: 13px; }
-.tag-list button { border: 0; background: transparent; color: #1e40af; cursor: pointer; font-size: 16px; line-height: 1; }
-.tag-form { display: flex; gap: 8px; }
-.tag-form input { flex: 1; }
-@media (max-width: 680px) { .place-page { padding: 16px; }.place-title, .place-editor, .place-media, .place-tags { padding-left: 18px; padding-right: 18px; }.upload-form { grid-template-columns: 1fr; }.place-editor footer { align-items: flex-start; flex-direction: column; } }
-
 :root {
   --background: #ffffff;
   --foreground: #171717;
@@ -62,9 +41,6 @@ body {
 .map-message { position: absolute; z-index: 3; top: 18px; right: 62px; padding: 10px 14px; border-radius: 9px; background: white; box-shadow: 0 4px 16px rgba(15,23,42,.12); font-size: 13px; }
 .map-message.error { color: #b91c1c; border: 1px solid #fecaca; }
 .place-marker { position: relative; z-index: 5; width: 16px; height: 16px; padding: 0; border: 2px solid white; border-radius: 50%; box-shadow: 0 2px 5px rgba(0,0,0,.4); cursor: pointer; pointer-events: auto; }
-.place-popup { display: grid; gap: 4px; min-width: 145px; font: 13px/1.45 system-ui, sans-serif; }
-.place-popup > span { color: #64748b; }
-.place-popup .place-popup-status { justify-self: start; margin-top: 2px; padding: 1px 7px; border-radius: 5px; color: white; font-size: 11px; }
 .add-place-button { border: 0; border-radius: 7px; padding: 7px 10px; background: #2563eb; color: white; font-weight: 600; cursor: pointer; }
 .add-place-button:disabled { background: #cbd5e1; cursor: not-allowed; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, .4); }
@@ -78,8 +54,6 @@ body {
 .place-dialog input, .place-dialog select, .place-dialog textarea { box-sizing: border-box; width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; color: #0f172a; font: inherit; font-weight: 400; }
 .place-dialog textarea { resize: vertical; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.place-dialog .checkbox { display: flex; align-items: center; gap: 7px; }
-.place-dialog .checkbox input { width: auto; }
 .form-error { margin: 0; color: #b91c1c; font-size: 13px; }
 .place-dialog footer { display: flex; justify-content: flex-end; gap: 10px; }
 .place-dialog footer button { border: 0; border-radius: 7px; padding: 9px 13px; background: #2563eb; color: white; font-weight: 600; cursor: pointer; }
@@ -113,9 +87,6 @@ body {
 .timeline-cumulative-label { font-size: 12px; color: #64748b; }
 .timeline-cumulative-track { height: 60px; }
 .timeline-cumulative-track svg { width: 100%; height: 100%; }
-.tag-cloud { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.tag-cloud-item { display: flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 99px; background: #dbeafe; color: #1e40af; font-weight: 600; }
-.tag-cloud-item small { font-weight: 400; opacity: .7; }
 @media (max-width: 600px) {
   .stats-summary { grid-template-columns: 1fr; }
   .status-bar-row { grid-template-columns: 60px 1fr 32px; }
@@ -124,28 +95,17 @@ body {
 
 .visit-dates-list { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .visit-dates-list li { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; background: #dbeafe; color: #1e40af; font-size: 13px; }
-.visit-date-add input { flex: 1; }
-.place-visits { padding: 24px 28px; border-top: 1px solid #e2e8f0; }
-.place-visits header { display: flex; align-items: center; justify-content: space-between; }
-.place-visits h2 { margin: 0; font-size: 18px; }
 .visit-form-row { display: flex; gap: 8px; margin: 14px 0; }
 .visit-form-row input { flex: 1; min-width: 0; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; font: inherit; }
 .visit-form-row button { border: 0; border-radius: 7px; padding: 8px 14px; background: #2563eb; color: white; font-weight: 600; cursor: pointer; }
-.visit-list { display: flex; flex-wrap: wrap; gap: 7px; }
-.visit-date-item { display: flex; align-items: center; gap: 5px; padding: 5px 8px 5px 10px; border-radius: 99px; background: #dbeafe; color: #1e40af; font-size: 13px; }
-.visit-date-item button { border: 0; background: transparent; color: #1e40af; cursor: pointer; font-size: 16px; line-height: 1; }
 
 .detail-content { box-sizing: border-box; width: 100%; max-height: 0; overflow-y: auto; transition: max-height .3s ease, padding .3s ease; padding: 0 20px; border-top: 1px solid #e5e7eb; }
 .detail-content-open { max-height: 75vh; padding: 20px; }
 .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .detail-name { margin: 0; font-size: 22px; }
 .detail-location { margin: 4px 0 0; color: #64748b; font-size: 13px; }
-.detail-desc { color: #334155; font-size: 14px; line-height: 1.6; margin: 0 0 12px; }
 .detail-visits { margin: 8px 0; }
 .detail-visits h3 { margin: 0 0 8px; font-size: 15px; }
-.detail-link { text-decoration: none; }
-.detail-status { display: inline-block; margin: 0 0 8px; padding: 3px 9px; border-radius: 999px; color: white; font-size: 12px; font-weight: 700; text-transform: capitalize; }
-.detail-coordinates { margin: 0 0 14px; color: #64748b; font-size: 12px; }
 .detail-close { border: 0; border-radius: 6px; padding: 4px 8px; background: #e2e8f0; color: #334155; cursor: pointer; }
 .detail-loading { min-height: 220px; margin: 0; color: #64748b; }
 .detail-editor { display: grid; gap: 10px; margin-top: 12px; }
@@ -233,7 +193,6 @@ body {
 .visit-form-row { margin: 10px 0; }
 .visit-form-row input { border-radius: 8px; padding: 8px 10px; background: #fff; font-size: 13px; }
 .visit-form-row button { border-radius: 8px; padding: 8px 12px; font-size: 12px; }
-.visit-date-item { padding: 5px 9px 5px 11px; background: #dbeafe; font-size: 12px; }
 .detail-upload { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .detail-upload input { padding: 7px; font-size: 12px; }
 .detail-albums { gap: 8px; margin-top: 11px; }
@@ -254,3 +213,9 @@ body {
   .detail-editor > label:last-of-type { padding-right: 0; }
   .detail-actions { width: auto; margin: 0; flex-direction: row; align-items: center; }
 }
+
+/* Album photo caption / taken-at editing overlay. */
+.detail-albums .album-edit { position: absolute; inset: 0; display: grid; align-content: center; gap: 6px; padding: 10px; background: rgba(255,255,255,.96); }
+.detail-albums .album-edit input { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; }
+.detail-albums .album-edit button { position: static; margin: 0; padding: 6px 8px; font-size: 12px; border: 1px solid #dbeafe; background: #dbeafe; color: #1e40af; }
+.detail-albums .album-edit-toggle { position: absolute; top: auto; bottom: 5px; right: 5px; background: rgba(255,255,255,.92); color: #1e40af; }

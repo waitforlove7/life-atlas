@@ -140,6 +140,7 @@ pytest
 | POST | `/places/{id}/visits` | 添加访问记录（查询参数 `visit_date`） |
 | DELETE | `/places/{id}/visits/{visit_id}` | 删除访问记录 |
 | POST | `/places/{id}/albums` | 上传相册图片（JPG/PNG/WebP/GIF，≤10MB） |
+| PATCH | `/places/{id}/albums/{album_id}` | 更新相册图片信息（caption、taken_at） |
 | DELETE | `/places/{id}/albums/{album_id}` | 删除相册图片 |
 | GET | `/stats/summary` | 获取汇总统计 |
 | GET | `/stats/countries` | 获取国家统计 |

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_db
 from models.album import Album
 from models.place import Place
-from schemas.place import AlbumResponse
+from schemas.place import AlbumResponse, AlbumUpdate
 
 router = APIRouter(prefix="/places/{place_id}/albums", tags=["albums"])
 
@@ -55,7 +55,9 @@ async def upload_album_image(
 
 @router.delete("/{album_id}", status_code=204)
 async def delete_album_image(place_id: UUID, album_id: UUID, db: AsyncSession = Depends(get_db)) -> None:
-    album = (await db.execute(select(Album).where(Album.id == album_id, Album.place_id == place_id))).scalar_one_or_none()
+    album = (
+        await db.execute(select(Album).where(Album.id == album_id, Album.place_id == place_id))
+    ).scalar_one_or_none()
     if album is None:
         raise HTTPException(status_code=404, detail="Album image not found")
     filename = Path(album.image_url).name
@@ -65,3 +67,19 @@ async def delete_album_image(place_id: UUID, album_id: UUID, db: AsyncSession = 
     await db.commit()
     if target.parent == storage_root:
         target.unlink(missing_ok=True)
+
+
+@router.patch("/{album_id}", response_model=AlbumResponse)
+async def update_album_image(
+    place_id: UUID, album_id: UUID, payload: AlbumUpdate, db: AsyncSession = Depends(get_db)
+) -> AlbumResponse:
+    album = (
+        await db.execute(select(Album).where(Album.id == album_id, Album.place_id == place_id))
+    ).scalar_one_or_none()
+    if album is None:
+        raise HTTPException(status_code=404, detail="Album image not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(album, field, value)
+    await db.commit()
+    await db.refresh(album)
+    return AlbumResponse.model_validate(album)

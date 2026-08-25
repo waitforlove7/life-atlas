@@ -4,7 +4,7 @@ from datetime import date
 from pydantic import ValidationError
 
 from models.place import PlaceStatus
-from schemas.place import PlaceCreate, PlaceUpdate
+from schemas.place import AlbumUpdate, PlaceCreate, PlaceUpdate
 from services.places import status_lights_map
 
 
@@ -62,6 +62,16 @@ class StatusLightsMapTests(unittest.TestCase):
     def test_place_update_rejects_invalid_coordinates(self):
         with self.assertRaises(ValidationError):
             PlaceUpdate(latitude=91)
+
+    def test_album_update_accepts_caption_and_taken_at(self):
+        update = AlbumUpdate(caption="Sunset view", taken_at=date(2026, 7, 21))
+        self.assertEqual(update.caption, "Sunset view")
+        self.assertEqual(update.taken_at, date(2026, 7, 21))
+
+    def test_album_update_keeps_other_field_null_when_clearing_caption(self):
+        update = AlbumUpdate(caption=None)
+        self.assertIsNone(update.caption)
+        self.assertIsNone(update.taken_at)
 
 if __name__ == "__main__":
     unittest.main()
