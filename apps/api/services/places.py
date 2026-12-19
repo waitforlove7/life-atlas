@@ -1,4 +1,5 @@
 import logging
+import math
 from datetime import date
 from uuid import UUID
 
@@ -145,6 +146,8 @@ def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
         min_lng, min_lat, max_lng, max_lat = (float(p.strip()) for p in parts)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="bbox values must be numeric") from exc
+    if not all(math.isfinite(v) for v in (min_lng, min_lat, max_lng, max_lat)):
+        raise HTTPException(status_code=422, detail="bbox values must be finite numbers")
     if not (-180 <= min_lng <= 180 and -180 <= max_lng <= 180 and -90 <= min_lat <= 90 and -90 <= max_lat <= 90):
         raise HTTPException(status_code=422, detail="bbox coordinates out of range")
     if min_lat > max_lat or min_lng > max_lng:
@@ -189,7 +192,7 @@ async def list_places(
         filters.append(Place.status == status)
     if country:
         filters.append(Country.iso_code == country.strip().upper())
-    if q:
+    if q and q.strip():
         pattern = f"%{q.strip()}%"
         filters.append(
             Place.name.ilike(pattern)
@@ -338,6 +341,20 @@ async def update_place(db: AsyncSession, place_id: UUID, payload: PlaceUpdate) -
             ),
             srid=4326,
         )
+
+    if changes.get("status") == PlaceStatus.wishlist and place.visits:
+        raise HTTPException(
+            status_code=422,
+            detail="Remove existing visit dates before changing status to wishlist",
+        )
+
+    if "cover_image" in changes and changes["cover_image"] is not None:
+        owned_urls = {album.image_url for album in place.albums}
+        if changes["cover_image"] not in owned_urls:
+            raise HTTPException(
+                status_code=422,
+                detail="cover_image must reference an uploaded album photo of this place",
+            )
 
     for field, value in changes.items():
         setattr(place, field, value)

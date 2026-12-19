@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Awaitable, Callable
 from datetime import date
@@ -233,6 +234,8 @@ def _parse_float(value: Any, field_name: str, *, lo: float, hi: float, exclusive
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{field_name} must be a number")
     num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{field_name} must be a finite number")
     if (exclusive_lo and num <= lo) or (not exclusive_lo and num < lo) or num > hi:
         raise ValueError(f"{field_name} is out of range")
     return num
@@ -269,12 +272,15 @@ async def _search_places_tool(
     db: AsyncSession, args: dict[str, Any]
 ) -> tuple[dict[str, Any], list[str], int, str]:
     status_raw = args.get("status")
-    status = PlaceStatus(status_raw) if status_raw is not None else None
+    status = None if (status_raw is None or status_raw == "") else PlaceStatus(status_raw)
     country_iso = str(args["country_iso"]).strip().upper() if args.get("country_iso") else None
     q = str(args["q"]).strip() if args.get("q") else None
     from_date = _parse_iso_date(args["from_date"], "from_date") if args.get("from_date") else None
     to_date = _parse_iso_date(args["to_date"], "to_date") if args.get("to_date") else None
-    limit = _parse_int(args.get("limit", 20), "limit", lo=1, hi=50)
+    if from_date is not None and to_date is not None and from_date > to_date:
+        raise ValueError("from_date must not be after to_date")
+    limit_raw = args.get("limit")
+    limit = 20 if limit_raw is None else _parse_int(limit_raw, "limit", lo=1, hi=50)
 
     if from_date is None and to_date is None:
         items, total = await place_service.list_places(
@@ -360,10 +366,14 @@ async def _find_nearby_tool(
 ) -> tuple[dict[str, Any], list[str], int, str]:
     longitude = _parse_float(args.get("longitude"), "longitude", lo=-180, hi=180)
     latitude = _parse_float(args.get("latitude"), "latitude", lo=-90, hi=90)
-    radius_km = _parse_float(
-        args.get("radius_km", 100.0), "radius_km", lo=0, hi=20000, exclusive_lo=True
+    radius_raw = args.get("radius_km")
+    radius_km = (
+        100.0
+        if radius_raw is None
+        else _parse_float(radius_raw, "radius_km", lo=0, hi=20000, exclusive_lo=True)
     )
-    limit = _parse_int(args.get("limit", 20), "limit", lo=1, hi=50)
+    limit_raw = args.get("limit")
+    limit = 20 if limit_raw is None else _parse_int(limit_raw, "limit", lo=1, hi=50)
     items = await place_service.find_nearby_places(
         db, longitude=longitude, latitude=latitude, radius_km=radius_km, limit=limit
     )
@@ -388,7 +398,12 @@ async def _propose_create_place_tool(
 
     longitude = _parse_float(args.get("longitude"), "longitude", lo=-180, hi=180)
     latitude = _parse_float(args.get("latitude"), "latitude", lo=-90, hi=90)
-    status = PlaceStatus(args.get("status", PlaceStatus.visited.value))
+    status_raw = args.get("status")
+    status = (
+        PlaceStatus.visited
+        if (status_raw is None or status_raw == "")
+        else PlaceStatus(status_raw)
+    )
 
     visit_date_str: str | None = None
     if args.get("visit_date") is not None and str(args.get("visit_date")).strip():
@@ -474,28 +489,52 @@ async def _propose_add_visit_tool(
     if uid is not None:
         matched = (await db.execute(select(Place).where(Place.id == uid))).scalar_one_or_none()
     else:
-        candidates = (
+        exact_rows = (
             await db.execute(
-                select(Place).where(Place.name.ilike(f"%{query}%")).order_by(Place.name.asc()).limit(5)
+                select(Place)
+                .where(func.lower(Place.name) == query.lower())
+                .order_by(Place.name.asc())
+                .limit(5)
             )
         ).scalars().all()
-        exact = [p for p in candidates if p.name.lower() == query.lower()]
+        exact = [p for p in exact_rows if p.name.lower() == query.lower()]
         if len(exact) == 1:
             matched = exact[0]
-        elif len(candidates) == 1:
-            matched = candidates[0]
-        elif len(candidates) > 1:
+        elif len(exact) > 1:
             return (
                 {
                     "proposed": False,
                     "saved": False,
                     "error": "Multiple places matched; ask the user to clarify which place.",
-                    "candidates": [{"id": str(p.id), "name": p.name} for p in candidates],
+                    "candidates": [{"id": str(p.id), "name": p.name} for p in exact],
                 },
                 None,
                 0,
                 f"Ambiguous place match for '{query}'",
             )
+        else:
+            candidates = (
+                await db.execute(
+                    select(Place)
+                    .where(Place.name.ilike(f"%{query}%"))
+                    .order_by(Place.name.asc())
+                    .limit(5)
+                )
+            ).scalars().all()
+            if len(candidates) == 1:
+                matched = candidates[0]
+            elif len(candidates) > 1:
+                return (
+                    {
+                        "proposed": False,
+                        "saved": False,
+                        "error": "Multiple places matched; ask the user to clarify which place.",
+                        "candidates": [{"id": str(p.id), "name": p.name} for p in candidates],
+                    },
+                    None,
+                    0,
+                    f"Ambiguous place match for '{query}'",
+                )
 
     if matched is None:
         return (
@@ -519,6 +558,26 @@ async def _propose_add_visit_tool(
             None,
             0,
             f"Rejected visit proposal for wishlist place '{matched.name}'",
+        )
+
+    existing_visit = (
+        await db.execute(
+            select(Visit)
+            .where(Visit.place_id == matched.id, Visit.visit_date == visit_date)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if isinstance(existing_visit, Visit):
+        date_iso = visit_date.isoformat()
+        return (
+            {
+                "proposed": False,
+                "saved": False,
+                "error": f"A visit to '{matched.name}' on {date_iso} is already recorded.",
+            },
+            None,
+            0,
+            f"Visit on {date_iso} already exists for '{matched.name}'",
         )
 
     date_iso = visit_date.isoformat()
@@ -669,7 +728,13 @@ async def run_chat(
         )
 
     caller = llm_caller or llm_service.chat_completions
-    messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "system",
+            "content": f"Today's date is {date.today().isoformat()}. Resolve relative dates (today, yesterday, this year, last month) against this date.",
+        },
+    ]
     context_note = _format_map_context(payload)
     if context_note:
         messages.append({"role": "system", "content": context_note})

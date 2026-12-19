@@ -114,9 +114,24 @@ def test_sanitize_image_strips_exif_and_rejects_spoofed_payload():
     assert exc.value.status_code == 422
 
 
+def test_sanitize_image_preserves_palette_png_transparency():
+    palette_img = Image.new("P", (16, 16), 0)
+    palette_img.putpalette([0, 0, 0, 255, 0, 0] + [0] * (256 * 3 - 6))
+    palette_img.putpixel((8, 8), 1)
+    buf = BytesIO()
+    palette_img.save(buf, format="PNG", transparency=0)
+
+    cleaned, suffix = sanitize_and_reencode_image(buf.getvalue(), max_pixels=10_000_000)
+    assert suffix == ".png"
+    with Image.open(BytesIO(cleaned)) as after:
+        assert "A" in after.getbands()
+        assert after.getpixel((0, 0))[3] == 0
+        assert after.getpixel((8, 8))[3] == 255
+
+
 def test_parse_bbox_and_fill_month_gaps():
     assert _parse_bbox("-10, 20, 30, 40") == (-10.0, 20.0, 30.0, 40.0)
-    for invalid in ("1,2,3", "a,b,c,d", "200,0,10,10", "10,10,5,20"):
+    for invalid in ("1,2,3", "a,b,c,d", "200,0,10,10", "10,10,5,20", "nan,0,1,1", "0,0,inf,1"):
         with pytest.raises(HTTPException) as exc:
             _parse_bbox(invalid)
         assert exc.value.status_code == 422

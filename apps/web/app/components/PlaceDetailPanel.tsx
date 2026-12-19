@@ -16,6 +16,7 @@ import {
   sendJson,
   uploadPlaceImage,
   type Album,
+  type GeoLookupResult,
   type MapTheme,
   type NearbyPlaceSummary,
   type PlaceDetail,
@@ -143,10 +144,13 @@ export default function PlaceDetailPanel({
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!values) return;
+    if (!values || !place) return;
+    if (!values.name.trim()) return setError('Place name is required.');
+    if (!values.longitude.trim() || !values.latitude.trim()) {
+      return setError('Coordinates are required.');
+    }
     const longitude = Number(values.longitude);
     const latitude = Number(values.latitude);
-    if (!values.name.trim()) return setError('Place name is required.');
     if (
       !Number.isFinite(longitude) ||
       longitude < -180 ||
@@ -160,14 +164,41 @@ export default function PlaceDetailPanel({
     setSaving(true);
     setError(null);
     try {
-      await sendJson<PlaceDetail>(`${API_URL}/places/${placeId}`, 'PATCH', {
+      const coordsChanged = longitude !== place.longitude || latitude !== place.latitude;
+      const patchBody: Record<string, unknown> = {
         name: values.name.trim(),
         longitude,
         latitude,
         status: values.status,
         description: values.description.trim() || null,
-      });
-      await reload();
+      };
+      if (coordsChanged) {
+        try {
+          const matched = await getJson<GeoLookupResult>(
+            `${API_URL}/geo/lookup?lng=${encodeURIComponent(longitude)}&lat=${encodeURIComponent(latitude)}`,
+          );
+          if (matched.country_iso && matched.province_code && matched.province_name) {
+            patchBody.country_name = matched.country_name;
+            patchBody.country_iso = matched.country_iso;
+            patchBody.province_name = matched.province_name;
+            patchBody.province_code = matched.province_code;
+          }
+        } catch {
+          // Keep existing region if coordinates fall outside polygon boundaries.
+        }
+      }
+      const updated = await sendJson<PlaceDetail>(`${API_URL}/places/${placeId}`, 'PATCH', patchBody);
+      setPlace(updated);
+      setValues(fromPlace(updated));
+      if (coordsChanged) {
+        const nearbyList = await findNearbyPlaces({
+          lng: updated.longitude,
+          lat: updated.latitude,
+          radiusKm: 100,
+          limit: 8,
+        }).catch(() => [] as NearbyPlaceSummary[]);
+        setNearby(nearbyList.filter((item) => item.id !== placeId).slice(0, 6));
+      }
       onUpdated();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to save place.');
@@ -194,14 +225,20 @@ export default function PlaceDetailPanel({
     if (!files?.length) return setError('Choose at least one image.');
     setUploading(true);
     setError(null);
+    let uploadedCount = 0;
     try {
       for (const image of Array.from(files)) {
         await uploadPlaceImage(placeId, image);
+        uploadedCount += 1;
       }
       if (imageInput.current) imageInput.current.value = '';
       await reload();
       onUpdated();
     } catch (cause) {
+      if (uploadedCount > 0) {
+        await reload();
+        onUpdated();
+      }
       setError(cause instanceof Error ? cause.message : 'Unable to upload images.');
     } finally {
       setUploading(false);

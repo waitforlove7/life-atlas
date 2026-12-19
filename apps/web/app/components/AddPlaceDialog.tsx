@@ -91,13 +91,24 @@ export default function AddPlaceDialog({
     }
   }, []);
 
+  const handleDismiss = useCallback(() => {
+    if (createdPlaceId) {
+      onSaved();
+    } else {
+      onClose();
+    }
+  }, [createdPlaceId, onClose, onSaved]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        handleDismiss();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [handleDismiss]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -122,6 +133,9 @@ export default function AddPlaceDialog({
   }, [initialSelection, loadProvinces]);
 
   async function matchCoordinates() {
+    if (!values.longitude.trim() || !values.latitude.trim()) {
+      return;
+    }
     const longitude = Number(values.longitude);
     const latitude = Number(values.latitude);
     if (
@@ -202,9 +216,12 @@ export default function AddPlaceDialog({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!values.name.trim()) return setError('Place name is required.');
+    if (!values.longitude.trim() || !values.latitude.trim()) {
+      return setError('Longitude and latitude are required.');
+    }
     const longitude = Number(values.longitude);
     const latitude = Number(values.latitude);
-    if (!values.name.trim()) return setError('Place name is required.');
     if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
       return setError('Longitude must be between -180 and 180.');
     }
@@ -277,7 +294,7 @@ export default function AddPlaceDialog({
     <div
       className="fixed inset-0 z-40 grid place-items-center bg-[var(--backdrop)] p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) handleDismiss();
       }}
     >
       <section
@@ -300,7 +317,7 @@ export default function AddPlaceDialog({
                 : 'Enter coordinates to match region boundaries via PostGIS.'}
             </p>
           </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close dialog">
+          <Button variant="ghost" size="icon" onClick={handleDismiss} aria-label="Close dialog">
             <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
             </svg>
@@ -404,7 +421,14 @@ export default function AddPlaceDialog({
               Status
               <Select
                 value={values.status}
-                onChange={(event) => update('status', event.target.value as PlaceStatus)}
+                onChange={(event) => {
+                  const nextStatus = event.target.value as PlaceStatus;
+                  setValues((current) => ({
+                    ...current,
+                    status: nextStatus,
+                    visitDate: nextStatus === 'wishlist' ? '' : current.visitDate,
+                  }));
+                }}
                 disabled={Boolean(createdPlaceId)}
               >
                 {PLACE_STATUS_OPTIONS.map((option) => (
@@ -472,8 +496,8 @@ export default function AddPlaceDialog({
           )}
 
           <footer className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-4">
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
+            <Button variant="ghost" onClick={handleDismiss}>
+              {createdPlaceId ? 'Done' : 'Cancel'}
             </Button>
             <Button type="submit" disabled={submitting}>
               {submitting ? 'Saving...' : createdPlaceId ? 'Retry upload' : 'Save place'}

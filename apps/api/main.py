@@ -29,15 +29,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.app_title, lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
-    expose_headers=["X-Request-ID", "X-Total-Count"],
-)
-
 
 @app.middleware("http")
 async def request_context_and_security_headers(request: Request, call_next):
@@ -52,7 +43,10 @@ async def request_context_and_security_headers(request: Request, call_next):
             return JSONResponse(
                 status_code=500,
                 content={"detail": "Internal server error", "request_id": request_id},
-                headers={"X-Request-ID": request_id},
+                headers={
+                    "X-Request-ID": request_id,
+                    "X-Content-Type-Options": "nosniff",
+                },
             )
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         response.headers["X-Request-ID"] = request_id
@@ -71,6 +65,18 @@ async def request_context_and_security_headers(request: Request, call_next):
         return response
     finally:
         request_id_var.reset(token)
+
+
+# Register CORSMiddleware after the HTTP middleware so it wraps outermost
+# and attaches CORS headers even on unhandled 500 JSON responses.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "X-Total-Count"],
+)
 
 
 app.include_router(places.router)

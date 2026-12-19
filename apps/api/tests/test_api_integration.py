@@ -138,6 +138,17 @@ async def test_place_crud_validation_bbox_and_stats(client):
     bad_patch = await ac.patch(f"/places/{place_id}", json={"name": None})
     assert bad_patch.status_code == 422
 
+    # Cannot switch a place with existing visits to wishlist.
+    bad_wishlist = await ac.patch(f"/places/{place_id}", json={"status": "wishlist"})
+    assert bad_wishlist.status_code == 422
+
+    # Cannot set cover_image to an unowned/nonexistent storage path.
+    bad_cover = await ac.patch(
+        f"/places/{place_id}",
+        json={"cover_image": "/storage/covers/0123456789abcdef0123456789abcdef.jpg"},
+    )
+    assert bad_cover.status_code == 422
+
     # Duplicate visit date returns 409; wishlist visit returns 422.
     dup_visit = await ac.post(f"/places/{place_id}/visits", json={"visit_date": "2025-01-10"})
     assert dup_visit.status_code == 409
@@ -426,6 +437,17 @@ async def test_ai_status_chat_degraded_recap_fallback_and_non_mutating_proposals
             )
             assert visit_res["proposed"] is True
             assert visit_res["data"]["place_id"] == eiffel["id"]
+
+            # Duplicate visit date is caught before creating a doomed proposal card.
+            dup_res, _ = await assistant_service.execute_tool(
+                db,
+                "propose_add_visit",
+                {"place_query": "Eiffel Tower", "visit_date": "2025-01-10"},
+                [],
+                proposals,
+            )
+            assert dup_res["proposed"] is False
+            assert "already recorded" in dup_res["error"].lower()
     finally:
         await engine.dispose()
 

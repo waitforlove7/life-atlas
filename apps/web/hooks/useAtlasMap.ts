@@ -21,12 +21,13 @@ import {
 
 interface UseAtlasMapOptions {
   onSelectPlace: (place: Place) => void;
-  onError: (message: string) => void;
+  onError: (message: string | null) => void;
   theme: MapTheme;
   basemapMode: BasemapMode;
   filterStatuses: PlaceStatus[];
   searchQuery: string;
   highlightedPlaceIds: string[];
+  highlightNonce?: number;
 }
 
 function buildGraticule(): GeoJSON.FeatureCollection<GeoJSON.LineString> {
@@ -189,6 +190,7 @@ export function useAtlasMap({
   filterStatuses,
   searchQuery,
   highlightedPlaceIds,
+  highlightNonce = 0,
 }: UseAtlasMapOptions) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -362,6 +364,7 @@ export function useAtlasMap({
 
       const hasHighlights = highlightedIdsRef.current.length > 0;
       if (instance.getLayer('clusters')) {
+        instance.setLayoutProperty('clusters', 'visibility', hasHighlights ? 'none' : 'visible');
         instance.setPaintProperty('clusters', 'circle-color', [
           'step',
           ['get', 'point_count'],
@@ -376,6 +379,7 @@ export function useAtlasMap({
         instance.setPaintProperty('clusters', 'circle-stroke-opacity', hasHighlights ? 0 : 1);
       }
       if (instance.getLayer('cluster-count')) {
+        instance.setLayoutProperty('cluster-count', 'visibility', hasHighlights ? 'none' : 'visible');
         instance.setPaintProperty('cluster-count', 'text-color', colors.clusterText);
         instance.setPaintProperty('cluster-count', 'text-opacity', hasHighlights ? 0 : 1);
       }
@@ -463,6 +467,7 @@ export function useAtlasMap({
           .map((item) => `${item.country_iso}:${item.code}`),
       );
       setTotalPlacesCount(places.length);
+      onErrorRef.current(null);
       return true;
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') return false;
@@ -477,6 +482,11 @@ export function useAtlasMap({
       syncMapSources(map.current);
     }
   }, [fetchAtlasData, syncMapSources]);
+
+  const resetStreetsError = useCallback(() => {
+    streetsFailedRef.current = { light: false, dark: false };
+    setStreetsFailedMap({ light: false, dark: false });
+  }, []);
 
   const focusPlace = useCallback((place: Place) => {
     const instance = map.current;
@@ -579,8 +589,15 @@ export function useAtlasMap({
         const seq = ++countrySeqRef.current;
         let baseData = admin1Cache.get(isoCode);
         if (!baseData) {
-          baseData = await getJson<GeoJSON.FeatureCollection>(`/data/admin1/${isoCode}.geojson`);
-          admin1Cache.set(isoCode, baseData);
+          try {
+            baseData = await getJson<GeoJSON.FeatureCollection>(`/data/admin1/${isoCode}.geojson`);
+            admin1Cache.set(isoCode, baseData);
+          } catch {
+            if (!disposed && seq === countrySeqRef.current) {
+              onErrorRef.current(`No first-level boundary data is available for ${name}.`);
+            }
+            return;
+          }
         }
         // Discard stale responses if the user clicked another country or navigated away.
         if (disposed || seq !== countrySeqRef.current) return;
@@ -845,11 +862,7 @@ export function useAtlasMap({
           if (!props?.iso_code) return;
           const iso = String(props.iso_code);
           const name = String(props.name || iso);
-          try {
-            await showCountry(iso, name);
-          } catch {
-            onErrorRef.current(`No first-level boundary data is available for ${name}.`);
-          }
+          await showCountry(iso, name);
         });
 
         instance.on('click', 'provinces-fill', (event: maplibregl.MapLayerMouseEvent) => {
@@ -935,7 +948,7 @@ export function useAtlasMap({
     syncPlaceSources(instance);
     applyVisualState(instance);
 
-    const key = highlightedPlaceIds.join(',');
+    const key = `${highlightNonce}:${highlightedPlaceIds.join(',')}`;
     if (key === lastHighlightKeyRef.current) return;
     lastHighlightKeyRef.current = key;
 
@@ -987,7 +1000,7 @@ export function useAtlasMap({
         duration: 700,
       });
     }
-  }, [highlightedPlaceIds, syncPlaceSources, applyVisualState]);
+  }, [highlightedPlaceIds, highlightNonce, syncPlaceSources, applyVisualState]);
 
   return {
     mapContainer,
@@ -1004,5 +1017,6 @@ export function useAtlasMap({
     showProvince: () => showProvinceRef.current(),
     refreshData,
     focusPlace,
+    resetStreetsError,
   };
 }

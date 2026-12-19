@@ -91,11 +91,13 @@ export default function Home() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatuses, setFilterStatuses] = useState<PlaceStatus[]>([]);
   const [highlightedPlaceIds, setHighlightedPlaceIds] = useState<string[]>([]);
+  const [highlightNonce, setHighlightNonce] = useState(0);
 
   const [summary, setSummary] = useState<Summary | null>(null);
   const [breakdown, setBreakdown] = useState<StatusBreakdown[]>([]);
   const [timeline, setTimeline] = useState<TimelinePoint[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
+  const [statsLoadedOnce, setStatsLoadedOnce] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -112,7 +114,12 @@ export default function Home() {
     [setShowStats],
   );
 
-  const handleError = useCallback((message: string) => setError(message), []);
+  const handleError = useCallback((message: string | null) => setError(message), []);
+
+  const handleHighlightPlaces = useCallback((ids: string[]) => {
+    setHighlightedPlaceIds(ids);
+    setHighlightNonce((n) => n + 1);
+  }, []);
 
   const {
     mapContainer,
@@ -129,6 +136,7 @@ export default function Home() {
     showProvince,
     refreshData,
     focusPlace,
+    resetStreetsError,
   } = useAtlasMap({
     onSelectPlace: handleSelectPlace,
     onError: handleError,
@@ -137,7 +145,16 @@ export default function Home() {
     filterStatuses,
     searchQuery,
     highlightedPlaceIds,
+    highlightNonce,
   });
+
+  const handleBasemapModeChange = useCallback(
+    (nextMode: BasemapMode) => {
+      resetStreetsError();
+      setBasemapMode(nextMode);
+    },
+    [resetStreetsError, setBasemapMode],
+  );
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
@@ -187,9 +204,11 @@ export default function Home() {
         setSummary(nextSummary);
         setBreakdown(nextBreakdown);
         setTimeline(nextTimeline);
+        setStatsLoadedOnce(true);
       })
       .catch((statsError) => {
         if (statsError instanceof DOMException && statsError.name === 'AbortError') return;
+        setStatsLoadedOnce(true);
         setError(statsError instanceof Error ? statsError.message : 'Statistics are unavailable.');
       });
     return () => controller.abort();
@@ -459,7 +478,7 @@ export default function Home() {
       {/* Bottom-left key + segmented appearance controls */}
       <MapLegend
         basemapMode={basemapMode}
-        onBasemapModeChange={setBasemapMode}
+        onBasemapModeChange={handleBasemapModeChange}
         theme={theme}
         onThemeChange={setTheme}
         streetsOffline={streetsOffline}
@@ -487,7 +506,9 @@ export default function Home() {
               void syncAll();
             }}
             onDeleted={() => {
+              const deletedId = selectedPlace.id;
               setSelectedPlace(null);
+              setHighlightedPlaceIds((prev) => prev.filter((id) => id !== deletedId));
               void syncAll();
             }}
           />
@@ -498,7 +519,7 @@ export default function Home() {
       <StatsPanel
         open={showStats}
         onClose={() => setShowStats(false)}
-        loading={statsLoading}
+        loading={statsLoading || (showStats && !statsLoadedOnce)}
         theme={theme}
         summary={summary}
         breakdown={breakdown}
@@ -512,7 +533,7 @@ export default function Home() {
         countryIso={countryIso}
         provinceCode={selectedProvince?.provinceCode ?? ''}
         highlightedPlaceIds={highlightedPlaceIds}
-        onHighlightPlaces={setHighlightedPlaceIds}
+        onHighlightPlaces={handleHighlightPlaces}
         onClearHighlights={() => setHighlightedPlaceIds([])}
         onMutated={() => syncAll()}
       />

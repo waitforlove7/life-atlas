@@ -164,7 +164,7 @@ export default function StatsPanel({
                   <div className="h-16">
                     <svg
                       viewBox={`0 0 ${chartWidth} 100`}
-                      preserveAspectRatio="none"
+                      preserveAspectRatio={timeline.length === 1 ? 'xMidYMid meet' : 'none'}
                       className="h-full w-full"
                       role="img"
                       aria-label="Cumulative visits trend"

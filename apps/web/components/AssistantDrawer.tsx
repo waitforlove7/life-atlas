@@ -82,6 +82,12 @@ function CreatePlaceProposalCard({
   onDismiss: () => void;
 }) {
   const [draft, setDraft] = useState<CreatePlaceProposalData>({ ...proposal.data });
+  const [lngInput, setLngInput] = useState(
+    Number.isFinite(proposal.data.longitude) ? String(proposal.data.longitude) : '',
+  );
+  const [latInput, setLatInput] = useState(
+    Number.isFinite(proposal.data.latitude) ? String(proposal.data.latitude) : '',
+  );
   const [saving, setSaving] = useState(false);
   const [matching, setMatching] = useState(false);
   const [status, setStatus] = useState<'pending' | 'saved' | 'dismissed'>('pending');
@@ -93,21 +99,72 @@ function CreatePlaceProposalCard({
     value: CreatePlaceProposalData[K],
   ) => setDraft((prev) => ({ ...prev, [key]: value }));
 
-  async function resolveRegion(lng: number, lat: number): Promise<GeoLookupResult | null> {
+  function parseCoords(): { longitude: number; latitude: number } | null {
+    if (!lngInput.trim() || !latInput.trim()) return null;
+    const longitude = Number(lngInput);
+    const latitude = Number(latInput);
+    if (
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180 ||
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90
+    ) {
+      return null;
+    }
+    return { longitude, latitude };
+  }
+
+  function handleCoordChange(axis: 'longitude' | 'latitude', raw: string) {
+    if (axis === 'longitude') {
+      setLngInput(raw);
+    } else {
+      setLatInput(raw);
+    }
+    setError(null);
+    // Clear cached region so edited coordinates are always re-matched via PostGIS.
+    setDraft((prev) => ({
+      ...prev,
+      country_name: null,
+      country_iso: null,
+      province_name: null,
+      province_code: null,
+    }));
+  }
+
+  async function resolveRegion(
+    lng: number,
+    lat: number,
+    reportErrors = false,
+  ): Promise<GeoLookupResult | null> {
     setMatching(true);
+    if (reportErrors) setError(null);
     try {
       const matched = await getJson<GeoLookupResult>(
         `${API_URL}/geo/lookup?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`,
       );
       setDraft((prev) => ({
         ...prev,
+        longitude: lng,
+        latitude: lat,
         country_name: matched.country_name,
         country_iso: matched.country_iso,
         province_name: matched.province_name,
         province_code: matched.province_code,
       }));
+      if (reportErrors && (!matched.province_code || !matched.province_name)) {
+        setError('Country matched, but no province boundary covers these coordinates.');
+      }
       return matched;
-    } catch {
+    } catch (cause) {
+      if (reportErrors) {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : 'Could not match country and province from these coordinates.',
+        );
+      }
       return null;
     } finally {
       setMatching(false);
@@ -117,11 +174,9 @@ function CreatePlaceProposalCard({
   async function handleConfirm() {
     if (submittingRef.current || status !== 'pending') return;
     if (!draft.name.trim()) return setError('Place name is required.');
-    if (!Number.isFinite(draft.longitude) || draft.longitude < -180 || draft.longitude > 180) {
-      return setError('Longitude must be between -180 and 180.');
-    }
-    if (!Number.isFinite(draft.latitude) || draft.latitude < -90 || draft.latitude > 90) {
-      return setError('Latitude must be between -90 and 90.');
+    const coords = parseCoords();
+    if (!coords) {
+      return setError('Enter valid longitude (-180 to 180) and latitude (-90 to 90).');
     }
 
     submittingRef.current = true;
@@ -134,7 +189,7 @@ function CreatePlaceProposalCard({
       let provinceCode = draft.province_code;
 
       if (!countryIso || !countryName || !provinceCode || !provinceName) {
-        const matched = await resolveRegion(draft.longitude, draft.latitude);
+        const matched = await resolveRegion(coords.longitude, coords.latitude);
         if (matched && matched.province_code && matched.province_name) {
           countryName = matched.country_name;
           countryIso = matched.country_iso;
@@ -150,8 +205,8 @@ function CreatePlaceProposalCard({
 
       const created = await sendJson<PlaceDetail>(`${API_URL}/places`, 'POST', {
         name: draft.name.trim(),
-        longitude: draft.longitude,
-        latitude: draft.latitude,
+        longitude: coords.longitude,
+        latitude: coords.latitude,
         status: draft.status,
         visits:
           draft.status !== 'wishlist' && draft.visit_date ? [draft.visit_date] : [],
@@ -219,7 +274,14 @@ function CreatePlaceProposalCard({
             Status
             <Select
               value={draft.status}
-              onChange={(event) => update('status', event.target.value as PlaceStatus)}
+              onChange={(event) => {
+                const nextStatus = event.target.value as PlaceStatus;
+                setDraft((prev) => ({
+                  ...prev,
+                  status: nextStatus,
+                  visit_date: nextStatus === 'wishlist' ? null : prev.visit_date,
+                }));
+              }}
               className="bg-[var(--surface-solid)]"
             >
               {PLACE_STATUS_OPTIONS.map((option) => (
@@ -245,20 +307,18 @@ function CreatePlaceProposalCard({
           <FieldLabel>
             Longitude
             <Input
-              type="number"
-              step="any"
-              value={Number.isFinite(draft.longitude) ? draft.longitude : ''}
-              onChange={(event) => update('longitude', Number(event.target.value))}
+              inputMode="decimal"
+              value={lngInput}
+              onChange={(event) => handleCoordChange('longitude', event.target.value)}
               className="tabular-nums bg-[var(--surface-solid)]"
             />
           </FieldLabel>
           <FieldLabel>
             Latitude
             <Input
-              type="number"
-              step="any"
-              value={Number.isFinite(draft.latitude) ? draft.latitude : ''}
-              onChange={(event) => update('latitude', Number(event.target.value))}
+              inputMode="decimal"
+              value={latInput}
+              onChange={(event) => handleCoordChange('latitude', event.target.value)}
               className="tabular-nums bg-[var(--surface-solid)]"
             />
           </FieldLabel>
@@ -269,7 +329,14 @@ function CreatePlaceProposalCard({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => void resolveRegion(draft.longitude, draft.latitude)}
+            onClick={() => {
+              const coords = parseCoords();
+              if (!coords) {
+                setError('Enter valid longitude (-180 to 180) and latitude (-90 to 90).');
+                return;
+              }
+              void resolveRegion(coords.longitude, coords.latitude, true);
+            }}
             disabled={matching || saving}
           >
             {matching ? 'Matching...' : 'Match coordinates'}
@@ -452,7 +519,6 @@ export default function AssistantDrawer({
 
   useEffect(() => {
     if (!open || fetchedStatusRef.current) return;
-    fetchedStatusRef.current = true;
     const controller = new AbortController();
     Promise.resolve()
       .then(() => {
@@ -460,11 +526,13 @@ export default function AssistantDrawer({
         return getAiStatus(controller.signal);
       })
       .then((nextStatus) => {
-        if (!controller.signal.aborted) setAiStatus(nextStatus);
+        if (!controller.signal.aborted) {
+          fetchedStatusRef.current = true;
+          setAiStatus(nextStatus);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          fetchedStatusRef.current = false;
           setAiStatus({
             configured: false,
             provider: null,
@@ -757,7 +825,12 @@ export default function AssistantDrawer({
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
+                if (
+                  event.key === 'Enter' &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229
+                ) {
                   event.preventDefault();
                   void submitPrompt(input);
                 }

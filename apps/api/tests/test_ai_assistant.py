@@ -490,3 +490,77 @@ async def test_generate_recap_grounded_fallback_and_llm_json(monkeypatch: pytest
     assert live.degraded is False
     assert live.title == "Paris 2025"
     assert live.body == "Two visits to Eiffel Tower in France."
+
+
+async def test_assistant_handles_nullable_optional_args_rejects_nan_and_injects_date():
+    captured_messages: list[dict] = []
+
+    async def capture_caller(messages, tools=None):
+        captured_messages.extend(messages)
+        return LLMMessage(content="ok", tool_calls=[])
+
+    await assistant_service.run_chat(
+        _NoWriteDB(),  # type: ignore[arg-type]
+        ChatRequest(message="What did I visit yesterday?"),
+        llm_caller=capture_caller,
+    )
+    system_texts = [m["content"] for m in captured_messages if m["role"] == "system"]
+    assert any("Today's date is " in text for text in system_texts)
+
+    # NaN coordinates and reversed dates are rejected as invalid arguments (no crash).
+    nan_res, _ = await assistant_service.execute_tool(
+        _NoWriteDB(),  # type: ignore[arg-type]
+        "find_nearby_places",
+        {"longitude": float("nan"), "latitude": 48.0},
+        [],
+        [],
+    )
+    assert "finite" in nan_res["error"].lower()
+
+    bad_range, _ = await assistant_service.execute_tool(
+        _NoWriteDB(),  # type: ignore[arg-type]
+        "search_places",
+        {"from_date": "2025-10-01", "to_date": "2025-01-01"},
+        [],
+        [],
+    )
+    assert "from_date" in bad_range["error"]
+
+    # Explicit null / empty optional args fall back cleanly to defaults.
+    with patch.object(place_service, "list_places", AsyncMock(return_value=([], 0))) as mock_list:
+        ok_search, _ = await assistant_service.execute_tool(
+            _NoWriteDB(),  # type: ignore[arg-type]
+            "search_places",
+            {"status": "", "limit": None},
+            [],
+            [],
+        )
+    assert ok_search["count"] == 0
+    assert mock_list.await_args.kwargs["status"] is None
+    assert mock_list.await_args.kwargs["limit"] == 20
+
+    with patch.object(place_service, "find_nearby_places", AsyncMock(return_value=[])) as mock_near:
+        ok_near, _ = await assistant_service.execute_tool(
+            _NoWriteDB(),  # type: ignore[arg-type]
+            "find_nearby_places",
+            {"longitude": 2.3, "latitude": 48.8, "radius_km": None, "limit": None},
+            [],
+            [],
+        )
+    assert ok_near["count"] == 0
+    assert mock_near.await_args.kwargs["radius_km"] == 100.0
+    assert mock_near.await_args.kwargs["limit"] == 20
+
+    with patch.object(
+        geo_service, "lookup_location", AsyncMock(side_effect=HTTPException(status_code=404))
+    ):
+        proposals = []
+        ok_prop, _ = await assistant_service.execute_tool(
+            _NoWriteDB(),  # type: ignore[arg-type]
+            "propose_create_place",
+            {"name": "Null Status Spot", "longitude": 2.3, "latitude": 48.8, "status": None},
+            [],
+            proposals,
+        )
+    assert ok_prop["proposed"] is True
+    assert proposals[0].data.status == PlaceStatus.visited

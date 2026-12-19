@@ -34,9 +34,14 @@ async def _read_upload_bounded(upload: UploadFile, max_bytes: int) -> bytes:
             break
         total += len(chunk)
         if total > max_bytes:
+            limit_label = (
+                f"{max_bytes // (1024 * 1024)} MB"
+                if max_bytes >= 1024 * 1024
+                else f"{max(1, max_bytes // 1024)} KB"
+            )
             raise HTTPException(
                 status_code=413,
-                detail=f"Image must be at most {max_bytes // (1024 * 1024)} MB",
+                detail=f"Image must be at most {limit_label}",
             )
         chunks.append(chunk)
     if total == 0:
@@ -93,10 +98,16 @@ def sanitize_and_reencode_image(raw_bytes: bytes, max_pixels: int) -> tuple[byte
                         clean.paste(oriented.convert("RGB"))
                     clean.save(output, format="JPEG", quality=88, optimize=True)
                 elif save_format == "PNG":
-                    clean = oriented.convert("RGBA" if "A" in oriented.getbands() else "RGB")
+                    has_alpha = "A" in oriented.getbands() or (
+                        oriented.mode == "P" and "transparency" in oriented.info
+                    )
+                    clean = oriented.convert("RGBA" if has_alpha else "RGB")
                     clean.save(output, format="PNG", optimize=True)
                 elif save_format == "WEBP":
-                    clean = oriented.convert("RGBA" if "A" in oriented.getbands() else "RGB")
+                    has_alpha = "A" in oriented.getbands() or (
+                        oriented.mode == "P" and "transparency" in oriented.info
+                    )
+                    clean = oriented.convert("RGBA" if has_alpha else "RGB")
                     clean.save(output, format="WEBP", quality=86)
                 else:
                     clean = oriented.convert("RGBA")
