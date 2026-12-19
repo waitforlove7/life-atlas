@@ -1,69 +1,106 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 import AddPlaceDialog from './components/AddPlaceDialog';
 import PlaceDetailPanel from './components/PlaceDetailPanel';
 import MapLegend from '../components/MapLegend';
 import StatsPanel from '../components/StatsPanel';
 import { useAtlasMap } from '../hooks/useAtlasMap';
-import { API_URL, THEME_STORAGE_KEY, getJson, type MapTheme, type Place, type StatusBreakdown, type Summary, type TimelinePoint } from '../lib/atlas';
+import {
+  API_URL,
+  STATS_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  getJson,
+  type MapTheme,
+  type Place,
+  type StatusBreakdown,
+  type Summary,
+  type TimelinePoint,
+} from '../lib/atlas';
 
-const STATS_STORAGE_KEY = 'atlas-stats-open';
+function subscribeStorage(onStoreChange: () => void): () => void {
+  window.addEventListener('storage', onStoreChange);
+  window.addEventListener('atlas-storage', onStoreChange);
+  return () => {
+    window.removeEventListener('storage', onStoreChange);
+    window.removeEventListener('atlas-storage', onStoreChange);
+  };
+}
 
-function readStoredStatsOpen(): boolean {
-  if (typeof window === 'undefined') return false;
-  return localStorage.getItem(STATS_STORAGE_KEY) === 'true';
+function setStoredPreference(key: string, value: string): void {
+  localStorage.setItem(key, value);
+  window.dispatchEvent(new Event('atlas-storage'));
+}
+
+function useStoredTheme(): [MapTheme, () => void] {
+  const theme = useSyncExternalStore<MapTheme>(
+    subscribeStorage,
+    () => (localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'),
+    () => 'light',
+  );
+  const toggleTheme = useCallback(() => {
+    setStoredPreference(THEME_STORAGE_KEY, theme === 'light' ? 'dark' : 'light');
+  }, [theme]);
+  return [theme, toggleTheme];
+}
+
+function useStoredStatsOpen(): [boolean, (next: boolean) => void] {
+  const open = useSyncExternalStore<boolean>(
+    subscribeStorage,
+    () => localStorage.getItem(STATS_STORAGE_KEY) === 'true',
+    () => false,
+  );
+  const setOpen = useCallback((next: boolean) => {
+    setStoredPreference(STATS_STORAGE_KEY, String(next));
+  }, []);
+  return [open, setOpen];
 }
 
 export default function Home() {
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [addingPlace, setAddingPlace] = useState(false);
-  const [showStats, setShowStats] = useState(false);
+  const [theme, toggleTheme] = useStoredTheme();
+  const [showStats, setShowStats] = useStoredStatsOpen();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [breakdown, setBreakdown] = useState<StatusBreakdown[]>([]);
   const [timeline, setTimeline] = useState<TimelinePoint[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<MapTheme>('light');
 
-  const handleSelectPlace = useCallback((place: Place) => {
-    setShowStats(false);
-    setSelectedPlace(place);
-  }, []);
+  const handleSelectPlace = useCallback(
+    (place: Place) => {
+      setShowStats(false);
+      setError(null);
+      setSelectedPlace(place);
+    },
+    [setShowStats],
+  );
   const handleError = useCallback((message: string) => setError(message), []);
 
-  const { mapContainer, level, countryName, provinceName, selectedProvince, loading, showWorld, showProvince } =
-    useAtlasMap({ onSelectPlace: handleSelectPlace, onError: handleError, theme });
-
-  const toggleStats = useCallback(() => {
-    setSelectedPlace(null);
-    setShowStats((prev) => {
-      const next = !prev;
-      localStorage.setItem(STATS_STORAGE_KEY, String(next));
-      return next;
-    });
-  }, []);
-
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'light' ? 'dark' : 'light';
-      localStorage.setItem(THEME_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+  const {
+    mapContainer,
+    level,
+    countryName,
+    provinceName,
+    selectedProvince,
+    loading,
+    showWorld,
+    showProvince,
+    refreshData,
+  } = useAtlasMap({ onSelectPlace: handleSelectPlace, onError: handleError, theme });
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
     try {
-      const results = await Promise.all([
-        getJson<Summary>(API_URL + '/stats/summary'),
-        getJson<StatusBreakdown[]>(API_URL + '/stats/status-breakdown'),
-        getJson<TimelinePoint[]>(API_URL + '/stats/timeline'),
+      const [nextSummary, nextBreakdown, nextTimeline] = await Promise.all([
+        getJson<Summary>(`${API_URL}/stats/summary`),
+        getJson<StatusBreakdown[]>(`${API_URL}/stats/status-breakdown`),
+        getJson<TimelinePoint[]>(`${API_URL}/stats/timeline`),
       ]);
-      setSummary(results[0]);
-      setBreakdown(results[1]);
-      setTimeline(results[2]);
+      setSummary(nextSummary);
+      setBreakdown(nextBreakdown);
+      setTimeline(nextTimeline);
     } catch (statsError) {
       setError(statsError instanceof Error ? statsError.message : 'Statistics are unavailable.');
     } finally {
@@ -71,28 +108,38 @@ export default function Home() {
     }
   }, []);
 
-  useEffect(() => {
-    // Restore the persisted stats panel state only after mount to avoid hydration mismatch.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setShowStats(readStoredStatsOpen());
-  }, []);
+  const toggleStats = useCallback(() => {
+    const next = !showStats;
+    setSelectedPlace(null);
+    setShowStats(next);
+  }, [showStats, setShowStats]);
 
   useEffect(() => {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    if (stored === 'light' || stored === 'dark') {
-      // Restore persisted theme after mount to avoid hydration mismatch.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setTheme(stored);
-    }
-  }, []);
+    if (!showStats) return;
+    const controller = new AbortController();
+    Promise.all([
+      getJson<Summary>(`${API_URL}/stats/summary`, controller.signal),
+      getJson<StatusBreakdown[]>(`${API_URL}/stats/status-breakdown`, controller.signal),
+      getJson<TimelinePoint[]>(`${API_URL}/stats/timeline`, controller.signal),
+    ])
+      .then(([nextSummary, nextBreakdown, nextTimeline]) => {
+        setSummary(nextSummary);
+        setBreakdown(nextBreakdown);
+        setTimeline(nextTimeline);
+      })
+      .catch((statsError) => {
+        if (statsError instanceof DOMException && statsError.name === 'AbortError') return;
+        setError(statsError instanceof Error ? statsError.message : 'Statistics are unavailable.');
+      });
+    return () => controller.abort();
+  }, [showStats]);
 
-  useEffect(() => {
+  const syncAll = useCallback(async () => {
+    await refreshData();
     if (showStats) {
-      // Opening the panel loads stats, which sets state synchronously; intentional.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      void loadStats();
+      await loadStats();
     }
-  }, [showStats, loadStats]);
+  }, [refreshData, showStats, loadStats]);
 
   return (
     <main className="atlas-shell" data-theme={theme}>
@@ -101,14 +148,18 @@ export default function Home() {
       <div className="atlas-panel">
         <header className="atlas-header-row">
           <div>
-            <h1>Atlas</h1>
+            <h1>Life Atlas</h1>
           </div>
           <nav aria-label="Map level">
-            <button onClick={showWorld} disabled={level === 'country'}>
+            <button type="button" onClick={showWorld} disabled={level === 'country'}>
               Countries
             </button>
             <span>/</span>
-            <button onClick={showProvince} disabled={level === 'country' || level === 'province'}>
+            <button
+              type="button"
+              onClick={showProvince}
+              disabled={level === 'country' || level === 'province'}
+            >
               {countryName || 'Provinces'}
             </button>
             {level === 'place' && (
@@ -118,27 +169,40 @@ export default function Home() {
               </>
             )}
           </nav>
-          <button className={showStats ? 'nav-active' : ''} onClick={toggleStats} style={{ fontWeight: 700 }}>
+          <button type="button" className={showStats ? 'nav-active' : 'nav-action'} onClick={toggleStats}>
             Stats
           </button>
-          <button className="add-place-button" onClick={() => setAddingPlace(true)}>
+          <button type="button" className="add-place-button" onClick={() => setAddingPlace(true)}>
             + Add Place
           </button>
           <button type="button" onClick={toggleTheme} title="Toggle dark map style">
             {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
         </header>
-        <StatsPanel open={showStats} loading={statsLoading} summary={summary} breakdown={breakdown} timeline={timeline} />
+        <StatsPanel
+          open={showStats}
+          loading={statsLoading}
+          summary={summary}
+          breakdown={breakdown}
+          timeline={timeline}
+        />
       </div>
 
-      <aside className={'detail-content' + (selectedPlace ? ' detail-content-open' : '')} aria-label="Place details">
+      <aside
+        className={'detail-content' + (selectedPlace ? ' detail-content-open' : '')}
+        aria-label="Place details"
+      >
         {selectedPlace && (
           <PlaceDetailPanel
+            key={selectedPlace.id}
             placeId={selectedPlace.id}
             onClose={() => setSelectedPlace(null)}
+            onUpdated={() => {
+              void syncAll();
+            }}
             onDeleted={() => {
               setSelectedPlace(null);
-              window.location.reload();
+              void syncAll();
             }}
           />
         )}
@@ -149,7 +213,15 @@ export default function Home() {
       {loading && <div className="map-message">Loading Atlas...</div>}
       {error && (
         <div className="map-message error" role="alert">
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            className="message-dismiss"
+            onClick={() => setError(null)}
+            aria-label="Dismiss error"
+          >
+            x
+          </button>
         </div>
       )}
 
@@ -157,7 +229,10 @@ export default function Home() {
         <AddPlaceDialog
           initialSelection={selectedProvince}
           onClose={() => setAddingPlace(false)}
-          onSaved={() => window.location.reload()}
+          onSaved={() => {
+            setAddingPlace(false);
+            void syncAll();
+          }}
         />
       )}
     </main>

@@ -19,6 +19,7 @@ interface StatsPanelProps {
 export default function StatsPanel({ open, loading, summary, breakdown, timeline }: StatsPanelProps) {
   const maxTimelineCount = Math.max(...timeline.map((point) => point.count), 1);
   const maxCumulative = Math.max(...timeline.map((point) => point.cumulative), 1);
+  const chartWidth = Math.max(timeline.length * 40, 120);
 
   return (
     <aside className={'stats-content' + (open ? ' stats-content-open' : '')} aria-label="Statistics">
@@ -29,15 +30,23 @@ export default function StatsPanel({ open, loading, summary, breakdown, timeline
           <section className="stats-summary">
             <div className="stat-card">
               <span className="stat-value">{summary.countries_visited}</span>
-              <span className="stat-label">Countries visited</span>
+              <span className="stat-label">Countries</span>
             </div>
             <div className="stat-card">
               <span className="stat-value">{summary.provinces_visited}</span>
-              <span className="stat-label">Provinces visited</span>
+              <span className="stat-label">Provinces</span>
             </div>
             <div className="stat-card">
               <span className="stat-value">{summary.places_total}</span>
-              <span className="stat-label">Total places</span>
+              <span className="stat-label">Places</span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-value">{summary.visits_total}</span>
+              <span className="stat-label">Visits</span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-value">{summary.wishlist_count}</span>
+              <span className="stat-label">Wishlist</span>
             </div>
           </section>
 
@@ -56,7 +65,7 @@ export default function StatsPanel({ open, loading, summary, breakdown, timeline
                     <div
                       className="status-bar-fill"
                       style={{
-                        width: Math.max(item.percentage, 2) + '%',
+                        width: item.count > 0 ? `${item.percentage}%` : '0%',
                         backgroundColor: STATUS_COLORS[item.status as PlaceStatus] ?? '#64748b',
                       }}
                     />
@@ -77,8 +86,10 @@ export default function StatsPanel({ open, loading, summary, breakdown, timeline
                       <div className="timeline-bar-wrapper">
                         <div
                           className="timeline-bar"
-                          style={{ height: (point.count / maxTimelineCount) * 100 + '%' }}
-                          title={point.month + ': ' + point.count + ' visit(s)'}
+                          style={{
+                            height: point.count > 0 ? `${(point.count / maxTimelineCount) * 100}%` : '0%',
+                          }}
+                          title={`${point.month}: ${point.count} visit(s)`}
                         />
                       </div>
                       <span className="timeline-label">{point.month}</span>
@@ -88,15 +99,29 @@ export default function StatsPanel({ open, loading, summary, breakdown, timeline
                 <div className="timeline-cumulative">
                   <span className="timeline-cumulative-label">Cumulative</span>
                   <div className="timeline-cumulative-track">
-                    <svg viewBox={'0 0 ' + timeline.length * 40 + ' 100'} preserveAspectRatio="none">
-                      <polyline
-                        fill="none"
-                        stroke="#2563eb"
-                        strokeWidth="2"
-                        points={timeline
-                          .map((point, index) => index * 40 + 20 + ',' + (100 - (point.cumulative / maxCumulative) * 90))
-                          .join(' ')}
-                      />
+                    <svg viewBox={`0 0 ${chartWidth} 100`} preserveAspectRatio="none" role="img" aria-label="Cumulative visits trend">
+                      {timeline.length === 1 ? (
+                        <circle
+                          cx={chartWidth / 2}
+                          cy={100 - (timeline[0].cumulative / maxCumulative) * 85}
+                          r={4}
+                          fill="#2563eb"
+                        />
+                      ) : (
+                        <polyline
+                          fill="none"
+                          stroke="#2563eb"
+                          strokeWidth="2"
+                          vectorEffect="non-scaling-stroke"
+                          points={timeline
+                            .map((point, index) => {
+                              const x = (index / (timeline.length - 1)) * (chartWidth - 20) + 10;
+                              const y = 100 - (point.cumulative / maxCumulative) * 85;
+                              return `${x},${y}`;
+                            })
+                            .join(' ')}
+                        />
+                      )}
                     </svg>
                   </div>
                 </div>

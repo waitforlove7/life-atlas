@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Atlas - Your Personal World Atlas',
-  description: 'Record where you have been, lived, studied, and explored.',
+  title: 'Life Atlas - Your Personal World Atlas',
+  description: 'Record where you have been, lived, worked, studied, and explored.',
   icons: {
     icon: '/atlas-icon.svg',
   },

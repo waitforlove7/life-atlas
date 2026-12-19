@@ -1,63 +1,52 @@
 # Life Atlas
 
-[English Documentation](README.en.md)
+[English Documentation](README.en.md) | [架构说明](docs/architecture.md)
 
-Life Atlas 是一个个人旅行与生活地图，用来记录去过、居住、工作、学习或计划前往的地点，并在地图和统计面板中查看自己的经历。
+Life Atlas 是一个基于 Next.js、FastAPI 与 PostgreSQL/PostGIS 的个人旅行与生活地图，支持全球国家/省州下钻、WebGL 聚类标记、PostGIS `ST_Contains` 坐标反查、访问时间线、相册管理与基础统计。
 
-## 功能
+## 主要功能
 
-- 国家、省/州及地点三级地图浏览
+- 国家 → 省/州 → 地点三级地图浏览（全缩放层级 WebGL 聚类显示）
 - 地点状态：`visited`、`wishlist`、`lived`、`worked`、`studied`
-- 地点详情、描述和封面图片
-- 访问记录及按月份统计的 Timeline
-- 国家、省/州、地点数量统计
-- PostgreSQL + PostGIS 地理数据存储
+- 服务端 PostGIS `ST_Contains` 自动匹配坐标归属（带 GIST 空间索引）
+- 地点详情编辑、封面图设置、相册上传（流式限流、Pillow 解码校验、自动剥离 EXIF/GPS）
+- 多次访问日期记录与按月补零的累计 Timeline
+- 国家、省/州、地点、访问次数与心愿单汇总统计
+- 亮/暗色主题（全界面一致）与离线降级浏览
 
 ## 技术栈
 
-- 前端：Next.js、React、TypeScript、MapLibre GL
-- 后端：FastAPI、SQLAlchemy、Alembic
-- 数据库：PostgreSQL + PostGIS
-- 部署：Docker Compose
+- 前端：Next.js 16、React 19、TypeScript、MapLibre GL 5
+- 后端：FastAPI、SQLAlchemy 2 (async)、asyncpg、GeoAlchemy2、Pillow、Alembic
+- 数据库：PostgreSQL 16 + PostGIS 3.4
+- 工程化：Docker Compose（独立 `migrate` 服务 + 非 root 运行 + 健康检查）、GitHub Actions CI、pytest、ruff
 
-## 快速启动：Docker
-
-要求：已安装 Docker Desktop，并确保 Docker 服务正在运行。
+## 快速启动（Docker Compose）
 
 ```powershell
-# 在项目根目录执行
+# 1. 可选：复制环境变量模板并按需修改
+Copy-Item .env.example .env
+
+# 2. 构建并启动 db -> migrate -> api -> web
 docker compose up -d --build
+
+# 3. 导入全球国家/省州边界到 PostGIS（幂等，保留已有业务数据）
+apps/api/venv/Scripts/python.exe scripts/import_boundaries.py
 ```
 
-启动后访问：
-
+访问地址：
 - 前端：http://localhost:3000
-- API：http://localhost:8000
+- API：http://localhost:8000（健康检查 `/health`、就绪检查 `/ready`）
 - API 文档：http://localhost:8000/docs
 
-检查服务状态：
-
-```powershell
-docker compose ps
-docker compose logs -f api
-```
-
-停止服务：
-
-```powershell
-docker compose down
-```
-
-数据库数据保存在 Docker volume `pgdata` 中，地点封面保存在 `covers` volume 中。
+> 注意：PostgreSQL 默认仅绑定 `127.0.0.1:5432`。如需在非本地环境部署，请务必覆盖 `.env` 中的数据库凭证与 `CORS_ORIGINS`，并先阅读 [docs/architecture.md](docs/architecture.md) 中的多用户鉴权改造说明。
 
 ## 本地开发
 
-### 1. 启动数据库
-
-如果本机没有 PostgreSQL/PostGIS，先启动 Docker 中的数据库：
+### 1. 备份已有数据库（升级前强烈建议）
 
 ```powershell
-docker compose up -d db
+docker exec life-atlas-db pg_dump -U atlas -d lifeatlas -Fc > backups/lifeatlas.dump
 ```
 
 ### 2. 启动后端
@@ -66,26 +55,24 @@ docker compose up -d db
 cd apps/api
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 alembic upgrade head
 python -m uvicorn main:app --reload --port 8000
 ```
 
-验证后端是否正常：
+在仓库根目录执行边界导入（幂等）：
 
-```text
-http://localhost:8000/
+```powershell
+apps/api/venv/Scripts/python.exe scripts/import_boundaries.py
 ```
 
-正常响应：
+如需在**空库**生成脱敏演示数据（若表内已有数据会拒绝写入，避免污染个人记录）：
 
-```json
-{"message":"Life Atlas API running"}
+```powershell
+apps/api/venv/Scripts/python.exe scripts/seed_demo.py
 ```
 
 ### 3. 启动前端
-
-新开一个终端：
 
 ```powershell
 cd apps/web
@@ -93,143 +80,79 @@ npm install
 npm run dev
 ```
 
-前端地址：http://localhost:3000
-
-如果 PowerShell 禁止执行 `npm.ps1`，使用对应的命令行入口：
+## 测试与检查
 
 ```powershell
-npm.cmd run dev
-```
+# 边界脚本与静态 GeoJSON 不变量校验
+apps/api/venv/Scripts/python.exe -m unittest discover -s scripts/tests -v
 
-## 常用命令
-
-在项目根目录：
-
-```powershell
-npm run dev:web
-npm run dev:api
-npm run build
-```
-
-前端检查和构建：
-
-```powershell
-npm.cmd run lint --prefix apps/web
-npm.cmd run build --prefix apps/web
-```
-
-后端测试：
-
-```powershell
+# 后端 lint 与测试（设置 TEST_DATABASE_URL 会同时跑真实 PostGIS 集成测试）
 cd apps/api
-pytest
+.\venv\Scripts\python.exe -m ruff check .
+$env:TEST_DATABASE_URL="postgresql+asyncpg://atlas:atlas@localhost:5432/lifeatlas_test"
+.\venv\Scripts\python.exe -m pytest -v
+
+# 前端 lint / 类型检查 / 生产构建
+npm.cmd run lint --prefix apps/web
+npx.cmd --prefix apps/web tsc --noEmit -p apps/web/tsconfig.json
+npm.cmd run build --prefix apps/web
 ```
 
 ## API 概览
 
-主要接口：
-
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/` | API 健康检查 |
-| GET | `/places` | 获取地点列表（支持 `status`、`country` 筛选） |
-| POST | `/places` | 创建地点（`visits` 接受访问日期数组，如 `["2026-07-20"]`） |
+| GET | `/health` | 存活检查 |
+| GET | `/ready` | 数据库连通性就绪检查 |
+| GET | `/geo/lookup?lng=&lat=` | PostGIS `ST_Contains` 反查国家与省/州 |
+| GET | `/places` | 地点列表（支持 `status`、`country`、`bbox`、`q`、`limit`、`offset`，返回 `X-Total-Count`） |
+| POST | `/places` | 创建地点（`visits` 接受日期数组） |
 | GET | `/places/{id}` | 获取地点详情（含访问记录与相册） |
-| PATCH | `/places/{id}` | 更新地点信息（名称、坐标、状态、描述、封面） |
-| DELETE | `/places/{id}` | 删除地点 |
-| POST | `/places/{id}/visits` | 添加访问记录（查询参数 `visit_date`） |
+| PATCH | `/places/{id}` | 更新地点（拒绝非空字段传入显式 `null`） |
+| DELETE | `/places/{id}` | 删除地点并清理关联磁盘图片 |
+| POST | `/places/{id}/visits` | 添加访问记录（JSON Body：`{"visit_date": "2026-07-20"}`） |
 | DELETE | `/places/{id}/visits/{visit_id}` | 删除访问记录 |
-| POST | `/places/{id}/albums` | 上传相册图片（JPG/PNG/WebP/GIF，≤10MB） |
-| PATCH | `/places/{id}/albums/{album_id}` | 更新相册图片信息（caption、taken_at） |
-| DELETE | `/places/{id}/albums/{album_id}` | 删除相册图片 |
-| GET | `/stats/summary` | 获取汇总统计 |
-| GET | `/stats/countries` | 获取国家统计 |
-| GET | `/stats/provinces` | 获取省/州统计 |
-| GET | `/stats/status-breakdown` | 获取地点状态分布 |
-| GET | `/stats/timeline` | 按访问日期返回月度访问次数和累计次数 |
-
-Timeline 使用 `visits.visit_date` 统计访问记录，而不是地点的创建时间。同一地点多次访问会按多条访问记录分别计数。
+| POST | `/places/{id}/albums` | 上传相册图片（流式限流 ≤10MB、Pillow 校验、剥离 EXIF） |
+| PATCH | `/places/{id}/albums/{album_id}` | 更新图片说明（`caption`、`taken_at`） |
+| DELETE | `/places/{id}/albums/{album_id}` | 删除图片（同步清空引用该图的 `cover_image`） |
+| GET | `/stats/summary` | 汇总统计（国家/省州/地点/访问次数/心愿单） |
+| GET | `/stats/countries` | 国家统计（支持 `visited_only=true`） |
+| GET | `/stats/provinces` | 省/州统计（支持 `visited_only=true`、`country`） |
+| GET | `/stats/status-breakdown` | 地点状态分布 |
+| GET | `/stats/timeline` | 月度访问与累计曲线（默认排除 `wishlist` 并补零空月份） |
 
 ## 环境变量
 
-本地开发时可复制 `.env.example` 并按需修改：
+后端同时支持读取 `apps/api/.env` 与仓库根目录 `.env`：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgresql+asyncpg://atlas:atlas@localhost:5432/lifeatlas` | 数据库连接地址 |
-| `DEBUG` | `true` | 是否输出 SQL 调试日志 |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | 前端访问 API 的地址 |
-
-后端端口由启动命令（`uvicorn --port`）或 Docker Compose 的端口映射决定，不通过环境变量配置。Docker Compose 会自动为容器设置数据库地址和 API 地址。
+| `DATABASE_URL` | `postgresql+asyncpg://atlas:atlas@localhost:5432/lifeatlas` | PostgreSQL 连接地址 |
+| `DEBUG` | `false` | 是否输出 SQL 调试日志 |
+| `LOG_LEVEL` | `INFO` | 日志级别（JSON 结构化输出） |
+| `CORS_ORIGINS` | `http://localhost:3000,...` | 允许的跨域来源（逗号分隔） |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | 前端构建期注入的 API 地址 |
 
 ## 地图边界数据
 
-地图边界文件位于 `apps/web/public/data`。如果需要重新生成边界数据：
+重新生成规范化边界资产（修复 `FRA`/`NOR`/`KOS` 缺失、编码错位与重复省份码）：
 
 ```powershell
-python scripts/fetch_boundaries.py
+apps/api/venv/Scripts/python.exe scripts/fetch_boundaries.py
 ```
 
-边界数据说明见 [docs/map-boundaries.md](docs/map-boundaries.md)。
-
-## 常见问题
-
-### `API unavailable: http://localhost:8000/...`
-
-说明前端无法连接后端。确认 API 已启动，并检查 8000 端口：
-
-```powershell
-Invoke-WebRequest http://localhost:8000/
-```
-
-如果使用 Docker：
-
-```powershell
-docker compose up -d api
-docker compose logs api
-```
-
-### `/stats/timeline` 返回 500
-
-先确认数据库迁移已执行：
-
-```powershell
-cd apps/api
-alembic upgrade head
-```
-
-然后重启 API。Timeline 依赖 `visits` 表及 `visit_date` 字段。
-
-### 端口被占用
-
-查看端口占用：
-
-```powershell
-netstat -ano | Select-String ':8000'
-netstat -ano | Select-String ':3000'
-```
-
-可以停止占用端口的旧进程，或修改前后端启动端口及 `NEXT_PUBLIC_API_URL`。
+详情见 [docs/map-boundaries.md](docs/map-boundaries.md)。
 
 ## 项目结构
 
 ```text
 Life-Atlas/
+├─ .github/workflows/      # GitHub Actions CI（boundaries / api / web / docker）
 ├─ apps/
-│  ├─ api/                 # FastAPI 后端、模型、路由和迁移
-│  │  ├─ routers/          # 路由（places、stats、albums）
-│  │  ├─ models/           # SQLAlchemy 模型
-│  │  └─ schemas/          # Pydantic 请求/响应模型
-│  └─ web/                 # Next.js 前端
-│     ├─ app/              # 页面与布局
-│     ├─ components/       # UI 组件（统计面板、图例、对话框）
-│     ├─ hooks/            # 地图逻辑（useAtlasMap）
-│     └─ lib/              # 共享类型与 API 客户端
-├─ database/               # 数据库相关资源
-├─ docs/                   # 项目文档
-├─ docker/                 # API 和 Web Dockerfile
-├─ scripts/                # 辅助脚本
-├─ storage/                # 本地存储目录
-├─ docker-compose.yml
-└─ package.json
+│  ├─ api/                 # FastAPI 后端（core、models、schemas、services、routers、alembic、tests）
+│  └─ web/                 # Next.js 前端（app、components、hooks、lib、public/data）
+├─ docker/                 # 非 root 多阶段 Dockerfile.api / Dockerfile.web
+├─ docs/                   # architecture.md、map-boundaries.md、review.md
+├─ scripts/                # fetch_boundaries.py、import_boundaries.py、seed_demo.py、tests
+└─ storage/covers/         # 本地上传目录（运行时文件已 gitignore）
 ```

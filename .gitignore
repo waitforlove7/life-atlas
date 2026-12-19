@@ -6,12 +6,27 @@ node_modules/
 __pycache__/
 *.pyc
 venv/
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
 
 # Environment
 .env
+.env.local
+
+# Local user uploads & DB backups
+storage/covers/*
+!storage/covers/.gitkeep
+backups/
+
+# Logs
+*.log
 
 # Database
 *.sqlite
+*.db
 
 # OS
 .DS_Store

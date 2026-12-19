@@ -1,11 +1,14 @@
 {
-  "name": "atlas",
+  "name": "life-atlas",
   "version": "0.1.0",
   "private": true,
-  "description": "Your Personal World Atlas",
+  "description": "Personal Travel & Life Atlas",
   "scripts": {
     "dev:web": "npm run dev --prefix apps/web",
-    "dev:api": "cd apps/api && uvicorn main:app --reload --port 8000",
-    "build": "npm run build --prefix apps/web"
+    "dev:api": "uvicorn main:app --reload --port 8000 --app-dir apps/api",
+    "build": "npm run build --prefix apps/web",
+    "lint:web": "npm run lint --prefix apps/web",
+    "typecheck:web": "npx tsc --noEmit -p apps/web/tsconfig.json",
+    "test:boundaries": "python -m unittest discover -s scripts/tests -v"
   }
 }

@@ -1,77 +1,135 @@
-import unittest
 from datetime import date
+from io import BytesIO
 
+import pytest
+from fastapi import HTTPException
+from PIL import Image
 from pydantic import ValidationError
 
+from core.storage import resolve_cover_path
 from models.place import PlaceStatus
 from schemas.place import AlbumUpdate, PlaceCreate, PlaceUpdate
-from services.places import status_lights_map
+from services.albums import sanitize_and_reencode_image
+from services.places import _parse_bbox, status_lights_map
+from services.stats import _fill_month_gaps
 
 
-class StatusLightsMapTests(unittest.TestCase):
-    def test_actual_experience_lights_map(self):
-        for status in ("visited", "lived", "worked", "studied"):
-            with self.subTest(status=status):
-                self.assertTrue(status_lights_map(status))
+def _make_jpeg_with_gps() -> bytes:
+    image = Image.new("RGB", (32, 24), color=(80, 120, 200))
+    exif = Image.Exif()
+    exif[271] = "TestCamera"
+    exif[34853] = {1: "N", 2: (1, 17, 0)}  # GPSInfo tag
+    buf = BytesIO()
+    image.save(buf, format="JPEG", exif=exif.tobytes())
+    return buf.getvalue()
 
-    def test_wishlist_does_not_light_map(self):
-        self.assertFalse(status_lights_map(PlaceStatus.wishlist))
 
-    def test_place_accepts_stable_geography_codes(self):
-        place = PlaceCreate(
-            name="Gardens by the Bay",
-            longitude=103.8636,
-            latitude=1.2816,
-            country_name="Singapore",
-            country_iso="SGP",
-            province_name="Singapore",
-            province_code="SG-01",
+def test_actual_experience_lights_map():
+    for status in ("visited", "lived", "worked", "studied"):
+        assert status_lights_map(status) is True
+    assert status_lights_map(PlaceStatus.wishlist) is False
+
+
+def test_place_create_accepts_stable_codes_and_dedupes_visits():
+    place = PlaceCreate(
+        name="  Gardens by the Bay  ",
+        longitude=103.8636,
+        latitude=1.2816,
+        country_name="Singapore",
+        country_iso="SGP",
+        province_name="Central Singapore",
+        province_code="SG-01",
+        visits=[date(2026, 7, 20), date(2026, 7, 20), date(2026, 7, 21)],
+    )
+    assert place.name == "Gardens by the Bay"
+    assert place.country_iso == "SGP"
+    assert len(place.visits) == 2
+
+
+def test_place_create_rejects_invalid_country_code_and_cover_url():
+    with pytest.raises(ValidationError):
+        PlaceCreate(
+            name="Invalid",
+            longitude=0,
+            latitude=0,
+            country_name="Invalid",
+            country_iso="sg",
+            province_name="Invalid",
+            province_code="INVALID-1",
         )
-        self.assertEqual(place.country_iso, "SGP")
-
-    def test_place_accepts_multiple_visit_dates(self):
-        place = PlaceCreate(
-            name="Repeated visit",
-            longitude=103.8,
-            latitude=1.3,
-            country_name="Singapore",
-            country_iso="SGP",
-            province_name="Singapore",
-            province_code="SG-01",
-            visits=[date(2026, 7, 20), date(2026, 7, 20), date(2026, 7, 21)],
-        )
-        self.assertEqual(len(place.visits), 3)
-
-    def test_place_rejects_invalid_country_code(self):
-        with self.assertRaises(ValidationError):
+    for bad_url in ("javascript:alert(1)", "https://evil.example/x.jpg", "/storage/covers/../secret.png"):
+        with pytest.raises(ValidationError):
             PlaceCreate(
-                name="Invalid",
+                name="Bad cover",
                 longitude=0,
                 latitude=0,
-                country_name="Invalid",
-                country_iso="sg",
-                province_name="Invalid",
-                province_code="INVALID-1",
+                country_name="Singapore",
+                country_iso="SGP",
+                province_name="Central",
+                province_code="SG-01",
+                cover_image=bad_url,
             )
 
-    def test_place_update_accepts_partial_changes(self):
-        update = PlaceUpdate(name="Updated place", longitude=120)
-        self.assertEqual(update.name, "Updated place")
-        self.assertEqual(update.longitude, 120)
 
-    def test_place_update_rejects_invalid_coordinates(self):
-        with self.assertRaises(ValidationError):
-            PlaceUpdate(latitude=91)
+def test_place_update_rejects_explicit_null_for_non_nullable_fields():
+    for payload in (
+        {"name": None},
+        {"longitude": None},
+        {"latitude": None},
+        {"status": None},
+        {"country_iso": None},
+    ):
+        with pytest.raises(ValidationError):
+            PlaceUpdate(**payload)
 
-    def test_album_update_accepts_caption_and_taken_at(self):
-        update = AlbumUpdate(caption="Sunset view", taken_at=date(2026, 7, 21))
-        self.assertEqual(update.caption, "Sunset view")
-        self.assertEqual(update.taken_at, date(2026, 7, 21))
 
-    def test_album_update_keeps_other_field_null_when_clearing_caption(self):
-        update = AlbumUpdate(caption=None)
-        self.assertIsNone(update.caption)
-        self.assertIsNone(update.taken_at)
+def test_place_update_accepts_partial_changes_and_rejects_bad_coords():
+    update = PlaceUpdate(name="Updated place", longitude=120)
+    assert update.name == "Updated place"
+    assert update.longitude == 120
+    with pytest.raises(ValidationError):
+        PlaceUpdate(latitude=91)
 
-if __name__ == "__main__":
-    unittest.main()
+
+def test_album_update_validation():
+    update = AlbumUpdate(caption="Sunset view", taken_at=date(2026, 7, 21))
+    assert update.caption == "Sunset view"
+    assert update.taken_at == date(2026, 7, 21)
+    cleared = AlbumUpdate(caption=None)
+    assert cleared.caption is None
+
+
+def test_sanitize_image_strips_exif_and_rejects_spoofed_payload():
+    raw = _make_jpeg_with_gps()
+    with Image.open(BytesIO(raw)) as before:
+        assert 34853 in before.getexif()
+
+    cleaned, suffix = sanitize_and_reencode_image(raw, max_pixels=10_000_000)
+    assert suffix == ".jpg"
+    with Image.open(BytesIO(cleaned)) as after:
+        assert len(after.getexif()) == 0
+
+    with pytest.raises(HTTPException) as exc:
+        sanitize_and_reencode_image(b"<html>not an image</html>", max_pixels=10_000_000)
+    assert exc.value.status_code == 422
+
+
+def test_parse_bbox_and_fill_month_gaps():
+    assert _parse_bbox("-10, 20, 30, 40") == (-10.0, 20.0, 30.0, 40.0)
+    for invalid in ("1,2,3", "a,b,c,d", "200,0,10,10", "10,10,5,20"):
+        with pytest.raises(HTTPException) as exc:
+            _parse_bbox(invalid)
+        assert exc.value.status_code == 422
+
+    filled = _fill_month_gaps([("2025-11", 2), ("2026-02", 1)])
+    assert [(p.month, p.count, p.cumulative) for p in filled] == [
+        ("2025-11", 2, 2),
+        ("2025-12", 0, 2),
+        ("2026-01", 0, 2),
+        ("2026-02", 1, 3),
+    ]
+
+
+def test_resolve_cover_path_blocks_traversal():
+    assert resolve_cover_path("/storage/covers/../etc/passwd") is None
+    assert resolve_cover_path("https://example.com/a.jpg") is None

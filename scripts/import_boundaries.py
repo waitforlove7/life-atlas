@@ -1,0 +1,120 @@
+"""Idempotently import normalized Natural Earth boundaries into PostGIS.
+
+Usage (from repository root):
+    apps/api/venv/Scripts/python.exe scripts/import_boundaries.py
+
+Existing countries, provinces, places, visits, and albums are preserved:
+only geometry columns are populated/updated, and missing reference rows are inserted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import uuid
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+API_DIR = REPO_ROOT / "apps" / "api"
+sys.path.insert(0, str(API_DIR))
+
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
+
+from core.config import settings  # noqa: E402
+
+DATA_DIR = REPO_ROOT / "apps" / "web" / "public" / "data"
+
+
+async def import_boundaries(data_dir: Path = DATA_DIR) -> tuple[int, int]:
+    countries_path = data_dir / "countries.geojson"
+    admin1_dir = data_dir / "admin1"
+    if not countries_path.exists():
+        raise FileNotFoundError(f"Missing {countries_path}. Run scripts/fetch_boundaries.py first.")
+
+    countries_data = json.loads(countries_path.read_text(encoding="utf-8"))
+    engine = create_async_engine(settings.database_url, echo=False)
+
+    country_count = 0
+    province_count = 0
+    try:
+        async with engine.begin() as conn:
+            for feature in countries_data["features"]:
+                iso_code = feature["properties"]["iso_code"]
+                name = feature["properties"]["name"]
+                geom_json = json.dumps(feature["geometry"], separators=(",", ":"))
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO countries (id, name, iso_code, geom, created_at, updated_at)
+                        VALUES (
+                            :id,
+                            :name,
+                            :iso_code,
+                            ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(:geom), 4326)), 3)),
+                            NOW(),
+                            NOW()
+                        )
+                        ON CONFLICT (iso_code) DO UPDATE SET
+                            geom = EXCLUDED.geom,
+                            updated_at = NOW()
+                        """
+                    ),
+                    {"id": uuid.uuid4(), "name": name, "iso_code": iso_code, "geom": geom_json},
+                )
+                country_count += 1
+
+            rows = (await conn.execute(text("SELECT id, iso_code FROM countries"))).all()
+            country_id_by_iso = {iso_code: cid for cid, iso_code in rows}
+
+            for path in sorted(admin1_dir.glob("*.geojson")):
+                iso_code = path.stem
+                country_id = country_id_by_iso.get(iso_code)
+                if country_id is None:
+                    continue
+                fc = json.loads(path.read_text(encoding="utf-8"))
+                for feature in fc["features"]:
+                    code = feature["properties"]["code"]
+                    name = feature["properties"]["name"]
+                    geom_json = json.dumps(feature["geometry"], separators=(",", ":"))
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO provinces (id, country_id, code, name, geom, created_at, updated_at)
+                            VALUES (
+                                :id,
+                                :country_id,
+                                :code,
+                                :name,
+                                ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(:geom), 4326)), 3)),
+                                NOW(),
+                                NOW()
+                            )
+                            ON CONFLICT (country_id, code) DO UPDATE SET
+                                geom = EXCLUDED.geom,
+                                updated_at = NOW()
+                            """
+                        ),
+                        {
+                            "id": uuid.uuid4(),
+                            "country_id": country_id,
+                            "code": code,
+                            "name": name,
+                            "geom": geom_json,
+                        },
+                    )
+                    province_count += 1
+    finally:
+        await engine.dispose()
+
+    return country_count, province_count
+
+
+def main() -> None:
+    country_count, province_count = asyncio.run(import_boundaries())
+    print(f"Imported {country_count} countries and {province_count} provinces into PostGIS")
+
+
+if __name__ == "__main__":
+    main()

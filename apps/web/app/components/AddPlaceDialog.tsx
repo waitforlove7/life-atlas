@@ -1,8 +1,19 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { API_URL, getJson, type PlaceStatus } from '../../lib/atlas';
+import {
+  API_URL,
+  MAX_IMAGE_BYTES,
+  PLACE_STATUS_OPTIONS,
+  getJson,
+  sendJson,
+  uploadPlaceImage,
+  type GeoLookupResult,
+  type PlaceDetail,
+  type PlaceStatus,
+  type SelectedProvince,
+} from '../../lib/atlas';
 
 interface FormValues {
   name: string;
@@ -13,47 +24,12 @@ interface FormValues {
   description: string;
 }
 
-interface Selection {
-  country: string;
-  countryIso: string;
-  province: string;
-  provinceCode: string;
-}
-
 interface BoundaryFeature {
   properties?: Record<string, unknown>;
-  geometry: GeoJSON.Geometry | null;
 }
 
 interface BoundaryCollection {
   features: BoundaryFeature[];
-}
-
-function pointInRing(longitude: number, latitude: number, ring: number[][]): boolean {
-  let contained = false;
-  for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index++) {
-    const [x, y] = ring[index];
-    const [px, py] = ring[previous];
-    if ((y > latitude) !== (py > latitude) && longitude < ((px - x) * (latitude - y)) / (py - y) + x) {
-      contained = !contained;
-    }
-  }
-  return contained;
-}
-
-function contains(geometry: GeoJSON.Geometry | null, longitude: number, latitude: number): boolean {
-  if (!geometry) return false;
-  const polygons =
-    geometry.type === 'Polygon'
-      ? [geometry.coordinates]
-      : geometry.type === 'MultiPolygon'
-        ? geometry.coordinates
-        : [];
-  return polygons.some(
-    (polygon) =>
-      pointInRing(longitude, latitude, polygon[0]) &&
-      !polygon.slice(1).some((hole) => pointInRing(longitude, latitude, hole)),
-  );
 }
 
 export default function AddPlaceDialog({
@@ -61,7 +37,7 @@ export default function AddPlaceDialog({
   onClose,
   onSaved,
 }: {
-  initialSelection: Selection | null;
+  initialSelection: SelectedProvince | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -75,31 +51,55 @@ export default function AddPlaceDialog({
   });
   const [countries, setCountries] = useState<BoundaryFeature[]>([]);
   const [provinces, setProvinces] = useState<BoundaryFeature[]>([]);
-  const [selection, setSelection] = useState<Selection | null>(initialSelection);
+  const [selection, setSelection] = useState<SelectedProvince | null>(initialSelection);
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [albumFiles, setAlbumFiles] = useState<File[]>([]);
+  const [matching, setMatching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Track partial upload progress so retrying after an image failure never duplicates the place.
+  const [createdPlaceId, setCreatedPlaceId] = useState<string | null>(null);
+  const coverUploadedRef = useRef(false);
+  const uploadedAlbumIndexesRef = useRef<Set<number>>(new Set());
 
   const update = <K extends keyof FormValues>(key: K, value: FormValues[K]) =>
     setValues((current) => ({ ...current, [key]: value }));
 
   const loadProvinces = useCallback(async (iso: string) => {
-    const data = await getJson<BoundaryCollection>(`/data/admin1/${iso}.geojson`);
-    const uniqueFeatures = data.features
-      .filter((feature, index, features) => {
+    try {
+      const data = await getJson<BoundaryCollection>(`/data/admin1/${iso}.geojson`);
+      const byCode = new Map<string, BoundaryFeature>();
+      for (const feature of data.features) {
         const code = String(feature.properties?.code || '');
-        return code && features.findIndex((candidate) => String(candidate.properties?.code || '') === code) === index;
-      })
-      .sort((a, b) =>
-        String(a.properties?.name || '').localeCompare(String(b.properties?.name || ''), undefined, { sensitivity: 'base' }),
+        if (code && !byCode.has(code)) {
+          byCode.set(code, feature);
+        }
+      }
+      const sorted = Array.from(byCode.values()).sort((a, b) =>
+        String(a.properties?.name || '').localeCompare(String(b.properties?.name || ''), undefined, {
+          sensitivity: 'base',
+        }),
       );
-    setProvinces(uniqueFeatures);
-    return uniqueFeatures;
+      setProvinces(sorted);
+      return sorted;
+    } catch {
+      setProvinces([]);
+      throw new Error('This country has no first-level boundary data.');
+    }
   }, []);
 
   useEffect(() => {
-    void getJson<BoundaryCollection>('/data/countries.geojson')
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getJson<BoundaryCollection>('/data/countries.geojson', controller.signal)
       .then(async (data) => {
         setCountries(
           [...data.features].sort((a, b) =>
@@ -108,66 +108,94 @@ export default function AddPlaceDialog({
             }),
           ),
         );
-        if (initialSelection) await loadProvinces(initialSelection.countryIso);
+        if (initialSelection?.countryIso) {
+          await loadProvinces(initialSelection.countryIso).catch(() => undefined);
+        }
       })
-      .catch(() => setError('Boundary data could not be loaded.'));
+      .catch((cause) => {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        setError('Boundary data could not be loaded.');
+      });
+    return () => controller.abort();
   }, [initialSelection, loadProvinces]);
 
   async function matchCoordinates() {
     const longitude = Number(values.longitude);
     const latitude = Number(values.latitude);
-    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180 || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+    if (
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180 ||
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90
+    ) {
       return;
     }
+    setMatching(true);
     setError(null);
     try {
-      const country = countries.find((feature) => contains(feature.geometry, longitude, latitude));
-      const countryIso = String(country?.properties?.iso_code || '');
-      const countryName = String(country?.properties?.name || '');
-      if (!country || !countryIso || !countryName) {
-        setSelection(null);
-        setError('No country boundary contains these coordinates. Choose a location manually.');
-        return;
+      const matched = await getJson<GeoLookupResult>(
+        `${API_URL}/geo/lookup?lng=${encodeURIComponent(longitude)}&lat=${encodeURIComponent(latitude)}`,
+      );
+      await loadProvinces(matched.country_iso).catch(() => undefined);
+      if (matched.province_code && matched.province_name) {
+        setSelection({
+          country: matched.country_name,
+          countryIso: matched.country_iso,
+          province: matched.province_name,
+          provinceCode: matched.province_code,
+        });
+      } else {
+        setSelection({
+          country: matched.country_name,
+          countryIso: matched.country_iso,
+          province: '',
+          provinceCode: '',
+        });
+        setError('Country matched via PostGIS, but no province matched. Choose a province manually.');
       }
-      const options = await loadProvinces(countryIso);
-      const province = options.find((feature) => contains(feature.geometry, longitude, latitude));
-      const provinceCode = String(province?.properties?.code || '');
-      const provinceName = String(province?.properties?.name || '');
-      if (!province || !provinceCode || !provinceName) {
-        setSelection({ country: countryName, countryIso, province: '', provinceCode: '' });
-        setError('Country matched, but no province matched. Choose a province manually.');
-        return;
-      }
-      setSelection({ country: countryName, countryIso, province: provinceName, provinceCode });
-    } catch {
-      setError('Unable to match these coordinates. Choose a location manually.');
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? `${cause.message}. Choose a location manually.`
+          : 'Unable to match these coordinates. Choose a location manually.',
+      );
+    } finally {
+      setMatching(false);
     }
   }
 
   async function chooseCountry(countryIso: string) {
     const country = countries.find((item) => String(item.properties?.iso_code) === countryIso);
-    if (!country) return;
-    setSelection({ country: String(country.properties?.name || countryIso), countryIso, province: '', provinceCode: '' });
+    if (!country) {
+      setSelection(null);
+      setProvinces([]);
+      return;
+    }
+    setError(null);
+    setSelection({
+      country: String(country.properties?.name || countryIso),
+      countryIso,
+      province: '',
+      provinceCode: '',
+    });
     try {
       await loadProvinces(countryIso);
-    } catch {
-      setError('This country has no first-level boundary data.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'This country has no first-level boundary data.');
     }
   }
 
   function chooseProvince(code: string) {
     const province = provinces.find((item) => String(item.properties?.code) === code);
     if (selection && province) {
-      setSelection({ ...selection, province: String(province.properties?.name || code), provinceCode: code });
+      setSelection({
+        ...selection,
+        province: String(province.properties?.name || code),
+        provinceCode: code,
+      });
     }
-  }
-
-  async function uploadImage(placeId: string, file: File): Promise<{ image_url: string }> {
-    const body = new FormData();
-    body.append('image', file);
-    const response = await fetch(`${API_URL}/places/${placeId}/albums`, { method: 'POST', body });
-    if (!response.ok) throw new Error(`Unable to upload ${file.name}.`);
-    return response.json() as Promise<{ image_url: string }>;
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -175,58 +203,90 @@ export default function AddPlaceDialog({
     const longitude = Number(values.longitude);
     const latitude = Number(values.latitude);
     if (!values.name.trim()) return setError('Place name is required.');
-    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) return setError('Longitude must be between -180 and 180.');
-    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) return setError('Latitude must be between -90 and 90.');
-    if (!selection?.provinceCode) return setError('Match the coordinates or select a country and province.');
+    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return setError('Longitude must be between -180 and 180.');
+    }
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+      return setError('Latitude must be between -90 and 90.');
+    }
+    if (!selection?.provinceCode) {
+      return setError('Match the coordinates or select a country and province.');
+    }
+    if (values.status === 'wishlist' && values.visitDate) {
+      return setError('Wishlist places cannot have a visit date.');
+    }
+    if (coverFile && coverFile.size > MAX_IMAGE_BYTES) {
+      return setError(`Cover image "${coverFile.name}" exceeds the 10 MB limit.`);
+    }
+    const oversizedGallery = albumFiles.find((file) => file.size > MAX_IMAGE_BYTES);
+    if (oversizedGallery) {
+      return setError(`Gallery image "${oversizedGallery.name}" exceeds the 10 MB limit.`);
+    }
+
     setError(null);
     setSubmitting(true);
+    let activePlaceId = createdPlaceId;
     try {
-      const response = await fetch(`${API_URL}/places`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      if (!activePlaceId) {
+        const created = await sendJson<PlaceDetail>(`${API_URL}/places`, 'POST', {
           name: values.name.trim(),
           longitude,
           latitude,
           status: values.status,
-          visits: values.visitDate ? [values.visitDate] : [],
+          visits: values.status !== 'wishlist' && values.visitDate ? [values.visitDate] : [],
           description: values.description.trim() || null,
           country_name: selection.country,
           country_iso: selection.countryIso,
           province_name: selection.province,
           province_code: selection.provinceCode,
-        }),
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.detail || `Unable to save place (${response.status}).`);
-      }
-      const place = (await response.json()) as { id: string };
-      if (coverFile) {
-        const cover = await uploadImage(place.id, coverFile);
-        const coverResponse = await fetch(`${API_URL}/places/${place.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cover_image: cover.image_url }),
         });
-        if (!coverResponse.ok) throw new Error('Place was saved, but its cover could not be set.');
+        activePlaceId = created.id;
+        setCreatedPlaceId(created.id);
       }
-      for (const file of albumFiles) await uploadImage(place.id, file);
+
+      if (coverFile && !coverUploadedRef.current) {
+        const cover = await uploadPlaceImage(activePlaceId, coverFile);
+        await sendJson<PlaceDetail>(`${API_URL}/places/${activePlaceId}`, 'PATCH', {
+          cover_image: cover.image_url,
+        });
+        coverUploadedRef.current = true;
+      }
+
+      for (let index = 0; index < albumFiles.length; index += 1) {
+        if (uploadedAlbumIndexesRef.current.has(index)) continue;
+        await uploadPlaceImage(activePlaceId, albumFiles[index]);
+        uploadedAlbumIndexesRef.current.add(index);
+      }
+
       onSaved();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to save place.');
+      const detail = cause instanceof Error ? cause.message : 'Unable to save place.';
+      setError(
+        activePlaceId
+          ? `Place was saved, but uploading failed: ${detail} Click Retry to finish uploading.`
+          : detail,
+      );
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="dialog-backdrop">
+    <div
+      className="dialog-backdrop"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <section className="place-dialog" role="dialog" aria-modal="true" aria-labelledby="add-place-title">
         <header>
           <div>
             <h2 id="add-place-title">Add Place</h2>
-            <p>{selection?.province ? `${selection.province}, ${selection.country}` : 'Enter coordinates to match a location'}</p>
+            <p>
+              {selection?.province
+                ? `${selection.province}, ${selection.country}`
+                : 'Enter coordinates to match via PostGIS'}
+            </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close">
             x
@@ -235,7 +295,14 @@ export default function AddPlaceDialog({
         <form onSubmit={submit}>
           <label>
             Name
-            <input value={values.name} onChange={(event) => update('name', event.target.value)} maxLength={300} required autoFocus />
+            <input
+              value={values.name}
+              onChange={(event) => update('name', event.target.value)}
+              maxLength={300}
+              disabled={Boolean(createdPlaceId)}
+              required
+              autoFocus
+            />
           </label>
           <div className="form-grid">
             <label>
@@ -246,6 +313,7 @@ export default function AddPlaceDialog({
                 onBlur={() => void matchCoordinates()}
                 inputMode="decimal"
                 placeholder="103.8636"
+                disabled={Boolean(createdPlaceId)}
                 required
               />
             </label>
@@ -257,20 +325,33 @@ export default function AddPlaceDialog({
                 onBlur={() => void matchCoordinates()}
                 inputMode="decimal"
                 placeholder="1.2816"
+                disabled={Boolean(createdPlaceId)}
                 required
               />
             </label>
           </div>
-          <button className="match-location" type="button" onClick={() => void matchCoordinates()}>
-            Match coordinates
+          <button
+            className="match-location"
+            type="button"
+            onClick={() => void matchCoordinates()}
+            disabled={matching || Boolean(createdPlaceId)}
+          >
+            {matching ? 'Matching...' : 'Match coordinates'}
           </button>
           <div className="form-grid">
             <label>
               Country
-              <select value={selection?.countryIso || ''} onChange={(event) => void chooseCountry(event.target.value)}>
+              <select
+                value={selection?.countryIso || ''}
+                onChange={(event) => void chooseCountry(event.target.value)}
+                disabled={Boolean(createdPlaceId)}
+              >
                 <option value="">Choose country</option>
                 {countries.map((country) => (
-                  <option key={String(country.properties?.iso_code)} value={String(country.properties?.iso_code)}>
+                  <option
+                    key={String(country.properties?.iso_code)}
+                    value={String(country.properties?.iso_code)}
+                  >
                     {String(country.properties?.name)}
                   </option>
                 ))}
@@ -281,11 +362,14 @@ export default function AddPlaceDialog({
               <select
                 value={selection?.provinceCode || ''}
                 onChange={(event) => chooseProvince(event.target.value)}
-                disabled={!selection?.countryIso}
+                disabled={!selection?.countryIso || provinces.length === 0 || Boolean(createdPlaceId)}
               >
                 <option value="">Choose province</option>
                 {provinces.map((province) => (
-                  <option key={String(province.properties?.code)} value={String(province.properties?.code)}>
+                  <option
+                    key={String(province.properties?.code)}
+                    value={String(province.properties?.code)}
+                  >
                     {String(province.properties?.name)}
                   </option>
                 ))}
@@ -295,39 +379,60 @@ export default function AddPlaceDialog({
           <div className="form-grid">
             <label>
               Status
-              <select value={values.status} onChange={(event) => update('status', event.target.value as PlaceStatus)}>
-                <option value="visited">Visited</option>
-                <option value="wishlist">Wishlist</option>
-                <option value="lived">Lived</option>
-                <option value="worked">Worked</option>
-                <option value="studied">Studied</option>
+              <select
+                value={values.status}
+                onChange={(event) => update('status', event.target.value as PlaceStatus)}
+                disabled={Boolean(createdPlaceId)}
+              >
+                {PLACE_STATUS_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
               Visit date
-              <input type="date" value={values.visitDate} onChange={(event) => update('visitDate', event.target.value)} />
+              <input
+                type="date"
+                value={values.visitDate}
+                onChange={(event) => update('visitDate', event.target.value)}
+                disabled={values.status === 'wishlist' || Boolean(createdPlaceId)}
+              />
             </label>
           </div>
           <label>
-            Cover image
+            Cover image (max 10 MB)
             <input
               type="file"
               accept="image/jpeg,image/png,image/webp,image/gif"
-              onChange={(event) => setCoverFile(event.target.files?.[0] || null)}
+              onChange={(event) => {
+                coverUploadedRef.current = false;
+                setCoverFile(event.target.files?.[0] || null);
+              }}
             />
           </label>
           <label>
-            Gallery images
+            Gallery images (max 10 MB each)
             <input
               type="file"
               accept="image/jpeg,image/png,image/webp,image/gif"
               multiple
-              onChange={(event) => setAlbumFiles(Array.from(event.target.files || []))}
+              onChange={(event) => {
+                uploadedAlbumIndexesRef.current.clear();
+                setAlbumFiles(Array.from(event.target.files || []));
+              }}
             />
           </label>
           <label>
             Description
-            <textarea value={values.description} onChange={(event) => update('description', event.target.value)} rows={3} />
+            <textarea
+              value={values.description}
+              onChange={(event) => update('description', event.target.value)}
+              maxLength={5000}
+              disabled={Boolean(createdPlaceId)}
+              rows={3}
+            />
           </label>
           {error && (
             <p className="form-error" role="alert">
@@ -339,7 +444,11 @@ export default function AddPlaceDialog({
               Cancel
             </button>
             <button type="submit" disabled={submitting}>
-              {submitting ? 'Saving...' : 'Save Place'}
+              {submitting
+                ? 'Saving...'
+                : createdPlaceId
+                  ? 'Retry Upload'
+                  : 'Save Place'}
             </button>
           </footer>
         </form>
