@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_db
 from models.place import PlaceStatus
 from schemas.place import (
+    NearbyPlaceSummary,
     PlaceCreate,
     PlaceResponse,
     PlaceSummary,
@@ -45,6 +46,19 @@ async def list_places(
     )
     response.headers["X-Total-Count"] = str(total)
     return items
+
+
+@router.get("/nearby", response_model=list[NearbyPlaceSummary])
+async def find_nearby_places(
+    lng: float = Query(..., ge=-180, le=180),
+    lat: float = Query(..., ge=-90, le=90),
+    radius_km: float = Query(default=50.0, gt=0, le=20000),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> list[NearbyPlaceSummary]:
+    return await place_service.find_nearby_places(
+        db, longitude=lng, latitude=lat, radius_km=radius_km, limit=limit
+    )
 
 
 @router.get("/{place_id}", response_model=PlaceResponse)

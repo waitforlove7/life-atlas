@@ -156,6 +156,10 @@ class PlaceSummary(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class NearbyPlaceSummary(PlaceSummary):
+    distance_km: float
+
+
 class GeoLookupResponse(BaseModel):
     country_name: str
     country_iso: str

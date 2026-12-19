@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from core import config, database, storage
 from main import app
+from services import assistant as assistant_service
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
@@ -252,3 +253,182 @@ async def test_album_security_cover_clearing_and_orphan_cleanup(client):
     assert (await ac.delete(f"/places/{place_id}")).status_code == 204
     assert not saved_path2.exists()
     assert list(covers_dir.glob("*")) == []
+
+
+async def test_nearby_places_st_dwithin_ordering_and_validation(client):
+    ac, _ = client
+    eiffel = (
+        await ac.post(
+            "/places",
+            json={
+                "name": "Eiffel Tower",
+                "longitude": 2.2945,
+                "latitude": 48.8584,
+                "status": "visited",
+                "country_name": "France",
+                "country_iso": "FRA",
+                "province_name": "Paris",
+                "province_code": "FR-75",
+            },
+        )
+    ).json()
+    louvre = (
+        await ac.post(
+            "/places",
+            json={
+                "name": "Louvre",
+                "longitude": 2.3376,
+                "latitude": 48.8606,
+                "status": "visited",
+                "country_name": "France",
+                "country_iso": "FRA",
+                "province_name": "Paris",
+                "province_code": "FR-75",
+            },
+        )
+    ).json()
+    await ac.post(
+        "/places",
+        json={
+            "name": "Far Away",
+            "longitude": 139.7454,
+            "latitude": 35.6586,
+            "status": "wishlist",
+            "country_name": "Japan",
+            "country_iso": "JPN",
+            "province_name": "Tokyo",
+            "province_code": "JP-13",
+        },
+    )
+
+    res = await ac.get(
+        "/places/nearby",
+        params={"lng": 2.2945, "lat": 48.8584, "radius_km": 10, "limit": 10},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert [item["id"] for item in body] == [eiffel["id"], louvre["id"]]
+    assert body[0]["distance_km"] == pytest.approx(0.0, abs=0.01)
+    assert 2.5 < body[1]["distance_km"] < 4.0
+
+    # Smaller radius excludes Louvre (~3.17 km away).
+    tight = await ac.get(
+        "/places/nearby",
+        params={"lng": 2.2945, "lat": 48.8584, "radius_km": 1.0, "limit": 10},
+    )
+    assert tight.status_code == 200
+    assert [item["id"] for item in tight.json()] == [eiffel["id"]]
+
+    # Validation bounds.
+    assert (await ac.get("/places/nearby", params={"lng": 181, "lat": 0})).status_code == 422
+    assert (await ac.get("/places/nearby", params={"lng": 0, "lat": -91})).status_code == 422
+    assert (
+        await ac.get("/places/nearby", params={"lng": 0, "lat": 0, "radius_km": 0})
+    ).status_code == 422
+    assert (
+        await ac.get("/places/nearby", params={"lng": 0, "lat": 0, "limit": 101})
+    ).status_code == 422
+
+
+async def test_ai_status_chat_degraded_recap_fallback_and_non_mutating_proposals(
+    client, monkeypatch: pytest.MonkeyPatch
+):
+    ac, _ = client
+    monkeypatch.setattr(config.settings, "llm_api_key", None)
+    monkeypatch.setattr(config.settings, "llm_base_url", None)
+
+    eiffel = (
+        await ac.post(
+            "/places",
+            json={
+                "name": "Eiffel Tower",
+                "longitude": 2.2945,
+                "latitude": 48.8584,
+                "status": "visited",
+                "visits": ["2024-05-01", "2025-01-10"],
+                "country_name": "France",
+                "country_iso": "FRA",
+                "province_name": "Paris",
+                "province_code": "FR-75",
+            },
+        )
+    ).json()
+    await ac.post(
+        "/places",
+        json={
+            "name": "Future Stop",
+            "longitude": 2.35,
+            "latitude": 48.86,
+            "status": "wishlist",
+            "country_name": "France",
+            "country_iso": "FRA",
+            "province_name": "Paris",
+            "province_code": "FR-75",
+        },
+    )
+
+    status_res = await ac.get("/ai/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["configured"] is False
+    assert status_res.json()["provider"] is None
+
+    chat_res = await ac.post("/ai/chat", json={"message": "Summarize my trips"})
+    assert chat_res.status_code == 200
+    chat_body = chat_res.json()
+    assert chat_body["degraded"] is True
+    assert chat_body["proposals"] == []
+    assert chat_body["highlight_place_ids"] == []
+    assert chat_body["tool_calls"] == []
+
+    # Grounded DB recap fallback (all years vs filtered year vs ZH).
+    recap_all = (await ac.post("/ai/recap", json={"language": "en"})).json()
+    assert recap_all["degraded"] is True
+    assert recap_all["stats"] == {"places": 1, "visits": 2, "countries": 1}
+    assert recap_all["highlight_place_ids"] == [eiffel["id"]]
+
+    recap_2025 = (await ac.post("/ai/recap", json={"year": 2025, "country_iso": "fra"})).json()
+    assert recap_2025["degraded"] is True
+    assert recap_2025["stats"] == {"places": 1, "visits": 1, "countries": 1}
+    assert "2025" in recap_2025["title"]
+
+    recap_zh = (await ac.post("/ai/recap", json={"year": 2024, "language": "zh"})).json()
+    assert recap_zh["degraded"] is True
+    assert recap_zh["stats"] == {"places": 1, "visits": 1, "countries": 1}
+    assert "2024 年" in recap_zh["title"]
+
+    recap_empty = (await ac.post("/ai/recap", json={"country_iso": "JPN"})).json()
+    assert recap_empty["stats"] == {"places": 0, "visits": 0, "countries": 0}
+    assert recap_empty["highlight_place_ids"] == []
+
+    # Verify propose tools against real PostGIS do not mutate database.
+    engine = create_async_engine(TEST_DATABASE_URL, echo=False)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with session_factory() as db:
+            proposals = []
+            create_res, _ = await assistant_service.execute_tool(
+                db,
+                "propose_create_place",
+                {"name": "Arc de Triomphe", "longitude": 2.295, "latitude": 48.8738},
+                [],
+                proposals,
+            )
+            assert create_res["proposed"] is True
+            assert create_res["data"]["country_iso"] == "FRA"
+            assert create_res["data"]["province_code"] == "FR-75"
+
+            visit_res, _ = await assistant_service.execute_tool(
+                db,
+                "propose_add_visit",
+                {"place_query": "Eiffel Tower", "visit_date": "2025-09-09"},
+                [],
+                proposals,
+            )
+            assert visit_res["proposed"] is True
+            assert visit_res["data"]["place_id"] == eiffel["id"]
+    finally:
+        await engine.dispose()
+
+    summary = (await ac.get("/stats/summary")).json()
+    assert summary["places_total"] == 2
+    assert summary["visits_total"] == 2

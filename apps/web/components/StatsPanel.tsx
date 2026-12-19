@@ -1,116 +1,185 @@
 'use client';
 
+import { Button } from '@/components/ui/button';
+import { Drawer } from '@/components/ui/drawer';
 import {
-  STATUS_COLORS,
+  PLACE_STATUS_LABELS,
+  getStatusColor,
+  type MapTheme,
   type PlaceStatus,
   type StatusBreakdown,
   type Summary,
   type TimelinePoint,
-} from '../lib/atlas';
+} from '@/lib/atlas';
 
 interface StatsPanelProps {
   open: boolean;
+  onClose: () => void;
   loading: boolean;
+  theme: MapTheme;
   summary: Summary | null;
   breakdown: StatusBreakdown[];
   timeline: TimelinePoint[];
 }
 
-export default function StatsPanel({ open, loading, summary, breakdown, timeline }: StatsPanelProps) {
+export default function StatsPanel({
+  open,
+  onClose,
+  loading,
+  theme,
+  summary,
+  breakdown,
+  timeline,
+}: StatsPanelProps) {
   const maxTimelineCount = Math.max(...timeline.map((point) => point.count), 1);
   const maxCumulative = Math.max(...timeline.map((point) => point.cumulative), 1);
-  const chartWidth = Math.max(timeline.length * 40, 120);
+  const chartWidth = Math.max(timeline.length * 44, 160);
 
   return (
-    <aside className={'stats-content' + (open ? ' stats-content-open' : '')} aria-label="Statistics">
-      {loading ? (
-        <p className="stats-content-loading">Loading stats...</p>
-      ) : summary ? (
-        <>
-          <section className="stats-summary">
-            <div className="stat-card">
-              <span className="stat-value">{summary.countries_visited}</span>
-              <span className="stat-label">Countries</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-value">{summary.provinces_visited}</span>
-              <span className="stat-label">Provinces</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-value">{summary.places_total}</span>
-              <span className="stat-label">Places</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-value">{summary.visits_total}</span>
-              <span className="stat-label">Visits</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-value">{summary.wishlist_count}</span>
-              <span className="stat-label">Wishlist</span>
-            </div>
-          </section>
+    <Drawer open={open} onClose={onClose} ariaLabel="Atlas statistics" size="lg" backdrop="mobile">
+      <header className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5">
+        <div>
+          <h2 className="font-[family-name:var(--font-display)] text-[1.5rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)]">
+            Statistics
+          </h2>
+          <p className="mt-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+            Coverage and visit history across your personal atlas.
+          </p>
+        </div>
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close statistics">
+          <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+          </svg>
+        </Button>
+      </header>
 
-          <section className="stats-section">
-            <h2>Status breakdown</h2>
-            <div className="status-bars">
-              {breakdown.map((item) => (
-                <div key={item.status} className="status-bar-row">
-                  <span
-                    className="status-bar-label"
-                    style={{ color: STATUS_COLORS[item.status as PlaceStatus] ?? '#64748b' }}
+      <div className="flex-1 overflow-y-auto px-6 py-6">
+        {loading && !summary ? (
+          <p className="text-[length:var(--text-body)] text-[var(--text-muted)]">Loading statistics...</p>
+        ) : summary ? (
+          <div className="space-y-8">
+            <section aria-label="Totals">
+              <dl className="grid grid-cols-2 gap-y-5 sm:grid-cols-5 border-b border-[var(--border)] pb-6">
+                {[
+                  { label: 'Countries', value: summary.countries_visited },
+                  { label: 'Provinces', value: summary.provinces_visited },
+                  { label: 'Places', value: summary.places_total },
+                  { label: 'Visits', value: summary.visits_total },
+                  { label: 'Wishlist', value: summary.wishlist_count },
+                ].map((metric, idx) => (
+                  <div
+                    key={metric.label}
+                    className={
+                      idx > 0
+                        ? 'sm:border-l sm:border-[var(--border)] sm:pl-4'
+                        : undefined
+                    }
                   >
-                    {item.status}
-                  </span>
-                  <div className="status-bar-track">
-                    <div
-                      className="status-bar-fill"
-                      style={{
-                        width: item.count > 0 ? `${item.percentage}%` : '0%',
-                        backgroundColor: STATUS_COLORS[item.status as PlaceStatus] ?? '#64748b',
-                      }}
-                    />
+                    <dt className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                      {metric.label}
+                    </dt>
+                    <dd className="mt-1 tabular-nums font-[family-name:var(--font-display)] text-[1.75rem] font-semibold leading-none tracking-[-0.02em] text-[var(--text)]">
+                      {metric.value}
+                    </dd>
                   </div>
-                  <span className="status-bar-count">{item.count}</span>
-                </div>
-              ))}
-            </div>
-          </section>
+                ))}
+              </dl>
+            </section>
 
-          {timeline.length > 0 && (
-            <section className="stats-section">
-              <h2>Timeline</h2>
-              <div className="timeline-chart">
-                <div className="timeline-bars">
-                  {timeline.map((point) => (
-                    <div key={point.month} className="timeline-column">
-                      <div className="timeline-bar-wrapper">
+            <section className="space-y-4">
+              <h3 className="text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+                Status breakdown
+              </h3>
+              <div className="space-y-3.5">
+                {breakdown.map((item) => {
+                  const color = getStatusColor(item.status, theme);
+                  const label = PLACE_STATUS_LABELS[item.status as PlaceStatus] ?? item.status;
+                  return (
+                    <div
+                      key={item.status}
+                      className="grid grid-cols-[88px_1fr_44px] items-center gap-3"
+                    >
+                      <span className="inline-flex items-center gap-2 text-[length:var(--text-sm)] font-medium text-[var(--text)]">
+                        <i
+                          aria-hidden="true"
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: color }}
+                        />
+                        {label}
+                      </span>
+                      <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-muted)]">
                         <div
-                          className="timeline-bar"
+                          className="h-full rounded-full transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                           style={{
-                            height: point.count > 0 ? `${(point.count / maxTimelineCount) * 100}%` : '0%',
+                            width: item.count > 0 ? `${item.percentage}%` : '0%',
+                            backgroundColor: color,
                           }}
-                          title={`${point.month}: ${point.count} visit(s)`}
                         />
                       </div>
-                      <span className="timeline-label">{point.month}</span>
+                      <span className="text-right tabular-nums text-[length:var(--text-sm)] font-medium text-[var(--text-muted)]">
+                        {item.count}
+                      </span>
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+            </section>
+
+            {timeline.length > 0 && (
+              <section className="space-y-4 border-t border-[var(--border)] pt-6">
+                <h3 className="text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+                  Visit timeline
+                </h3>
+                <div className="overflow-x-auto pb-2">
+                  <div className="flex items-end gap-2 h-36 min-w-fit">
+                    {timeline.map((point) => (
+                      <div
+                        key={point.month}
+                        className="flex flex-col items-center gap-2 h-full w-10 shrink-0"
+                      >
+                        <div className="flex flex-1 w-full items-end justify-center">
+                          <div
+                            className="w-5 rounded-t-[4px] bg-[var(--accent)] transition-[height] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                            style={{
+                              height:
+                                point.count > 0
+                                  ? `${(point.count / maxTimelineCount) * 100}%`
+                                  : '0%',
+                            }}
+                            title={`${point.month}: ${point.count} visit(s)`}
+                          />
+                        </div>
+                        <span className="tabular-nums text-[length:var(--text-sm)] text-[var(--text-muted)] whitespace-nowrap">
+                          {point.month.slice(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="timeline-cumulative">
-                  <span className="timeline-cumulative-label">Cumulative</span>
-                  <div className="timeline-cumulative-track">
-                    <svg viewBox={`0 0 ${chartWidth} 100`} preserveAspectRatio="none" role="img" aria-label="Cumulative visits trend">
+
+                <div className="grid grid-cols-[88px_1fr] items-center gap-3 pt-2 border-t border-[var(--border)]">
+                  <span className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                    Cumulative
+                  </span>
+                  <div className="h-16">
+                    <svg
+                      viewBox={`0 0 ${chartWidth} 100`}
+                      preserveAspectRatio="none"
+                      className="h-full w-full"
+                      role="img"
+                      aria-label="Cumulative visits trend"
+                    >
                       {timeline.length === 1 ? (
                         <circle
                           cx={chartWidth / 2}
                           cy={100 - (timeline[0].cumulative / maxCumulative) * 85}
-                          r={4}
-                          fill="#2563eb"
+                          r={4.5}
+                          fill="var(--accent)"
                         />
                       ) : (
                         <polyline
                           fill="none"
-                          stroke="#2563eb"
+                          stroke="var(--accent)"
                           strokeWidth="2"
                           vectorEffect="non-scaling-stroke"
                           points={timeline
@@ -125,11 +194,15 @@ export default function StatsPanel({ open, loading, summary, breakdown, timeline
                     </svg>
                   </div>
                 </div>
-              </div>
-            </section>
-          )}
-        </>
-      ) : null}
-    </aside>
+              </section>
+            )}
+          </div>
+        ) : (
+          <p className="text-[length:var(--text-body)] text-[var(--text-muted)]">
+            No statistics are available yet. Add a place to begin building your atlas.
+          </p>
+        )}
+      </div>
+    </Drawer>
   );
 }

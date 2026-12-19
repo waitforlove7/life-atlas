@@ -2,71 +2,57 @@
 
 [中文文档](README.md) | [Architecture](docs/architecture.md)
 
-Life Atlas is a personal travel and life map built with Next.js, FastAPI, and PostgreSQL/PostGIS. It supports country/province/place navigation, WebGL marker clustering, PostGIS `ST_Contains` coordinate lookup, visit timelines, photo albums, and summary statistics.
+Life Atlas is a personal travel and life map built with Next.js, FastAPI, and PostgreSQL/PostGIS. It combines an Editorial Atlas interface, offline-first hybrid maps with WebGL clustering, PostGIS spatial queries (`ST_Contains`, `bbox`, `ST_DWithin`), hardened photo uploads, and a **Human-in-the-Loop AI Footprint Assistant**.
 
 ## Features
 
-- Country → province/state → place navigation with WebGL GeoJSON clustering at all zoom levels
-- Place statuses: `visited`, `wishlist`, `lived`, `worked`, and `studied`
-- Server-side PostGIS `ST_Contains` reverse geocoding backed by GIST spatial indexes
-- Place editing, cover image selection, and hardened photo uploads (chunked size cap, Pillow validation, EXIF/GPS stripping)
-- Multiple visit dates and gap-filled monthly cumulative timeline
-- Summary statistics (countries, provinces, places, visits, wishlist)
-- Light/dark theme parity across map and panels, plus offline map fallback
-
-## Tech Stack
-
-- Frontend: Next.js 16, React 19, TypeScript, MapLibre GL 5
-- Backend: FastAPI, SQLAlchemy 2 (async), asyncpg, GeoAlchemy2, Pillow, Alembic
-- Database: PostgreSQL 16 + PostGIS 3.4
-- Tooling: Docker Compose (`migrate` job + non-root containers + health checks), GitHub Actions CI, pytest, ruff
+- **Editorial Atlas UI**: Light archival parchment and dark midnight-ink themes built with Tailwind v4 and accessible primitives, offline graticule vector map with optional keyless Carto street tiles
+- **WebGL clustering and filters**: Places stay visible at all zoom levels with search, status filtering, hover tooltips, and AI-driven map highlighting
+- **PostGIS spatial engine**: `ST_Contains` region lookup, `bbox` viewport queries, and `ST_DWithin` radius search backed by `GIST` indexes
+- **AI Footprint Assistant (EN / ZH)**: OpenAI-compatible adapter (DeepSeek, Qwen, Gemini OpenAI endpoint, OpenAI, or Ollama) with 7 typed tools and **zero direct DB writes**. Mutation requests return editable confirmation cards that save only after explicit user confirmation
+- **Hardened media pipeline**: Chunked 10 MB upload cap (`413`), Pillow decoding, EXIF/GPS stripping, atomic cover clearing, and orphan cleanup on delete
+- **Statistics and timeline**: Multiple visit dates, gap-filled monthly cumulative trend, and summary counts
 
 ## Quick Start (Docker Compose)
 
 ```powershell
 Copy-Item .env.example .env
+# Optional: set LLM_BASE_URL / LLM_API_KEY / LLM_MODEL to enable AI chat
 docker compose up -d --build
 apps/api/venv/Scripts/python.exe scripts/import_boundaries.py
 ```
 
 - Frontend: http://localhost:3000
-- API: http://localhost:8000 (`/health`, `/ready`)
-- OpenAPI docs: http://localhost:8000/docs
+- API: http://localhost:8000 (`/health`, `/ready`, `/docs`)
 
-PostgreSQL binds to `127.0.0.1:5432` by default. Review [docs/architecture.md](docs/architecture.md) before exposing this app publicly (multi-user auth is intentionally deferred from this phase).
+PostgreSQL binds to `127.0.0.1:5432` by default. See [docs/architecture.md](docs/architecture.md) for the planned multi-user auth architecture.
 
 ## Local Development
 
-### Backend
-
 ```powershell
+# Backend
 cd apps/api
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 alembic upgrade head
 python -m uvicorn main:app --reload --port 8000
-```
 
-Import normalized Natural Earth boundaries (idempotent) and optionally seed anonymized demo data into an empty database:
-
-```powershell
+# Boundaries & optional empty-DB demo seed (from repo root)
 apps/api/venv/Scripts/python.exe scripts/import_boundaries.py
 apps/api/venv/Scripts/python.exe scripts/seed_demo.py
-```
 
-### Frontend
-
-```powershell
+# Frontend
 cd apps/web
 npm install
 npm run dev
 ```
 
-## Testing & Checks
+## Testing & Evaluations
 
 ```powershell
 apps/api/venv/Scripts/python.exe -m unittest discover -s scripts/tests -v
+apps/api/venv/Scripts/python.exe scripts/eval_assistant.py
 
 cd apps/api
 .\venv\Scripts\python.exe -m ruff check .
@@ -82,31 +68,14 @@ npm.cmd run build --prefix apps/web
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/health` | Liveness check |
-| GET | `/ready` | Database readiness check |
+| GET | `/health` / `/ready` | Liveness and database readiness |
 | GET | `/geo/lookup?lng=&lat=` | PostGIS `ST_Contains` region lookup |
-| GET | `/places` | List places (`status`, `country`, `bbox`, `q`, `limit`, `offset`, `X-Total-Count` header) |
-| POST | `/places` | Create a place |
-| GET | `/places/{id}` | Get place details (visits and album) |
-| PATCH | `/places/{id}` | Update a place (rejects explicit `null` on non-nullable fields) |
-| DELETE | `/places/{id}` | Delete a place and clean up disk images |
-| POST | `/places/{id}/visits` | Add a visit (JSON body: `{"visit_date": "2026-07-20"}`) |
-| DELETE | `/places/{id}/visits/{visit_id}` | Remove a visit |
-| POST | `/places/{id}/albums` | Upload an album image (≤10 MB, Pillow-verified, EXIF stripped) |
-| PATCH | `/places/{id}/albums/{album_id}` | Update caption / taken date |
-| DELETE | `/places/{id}/albums/{album_id}` | Delete an image (clears `cover_image` if referenced) |
-| GET | `/stats/summary` | Summary totals (countries, provinces, places, visits, wishlist) |
-| GET | `/stats/countries` | Country stats (`visited_only=true` supported) |
-| GET | `/stats/provinces` | Province stats (`visited_only=true`, `country` supported) |
-| GET | `/stats/status-breakdown` | Status distribution |
-| GET | `/stats/timeline` | Gap-filled monthly visits and cumulative trend |
-
-## Boundary Data
-
-Regenerate normalized Natural Earth assets:
-
-```powershell
-apps/api/venv/Scripts/python.exe scripts/fetch_boundaries.py
-```
-
-See [docs/map-boundaries.md](docs/map-boundaries.md) and [docs/architecture.md](docs/architecture.md).
+| GET | `/places` | List places (`status`, `country`, `bbox`, `q`, `limit`, `offset`, `X-Total-Count`) |
+| GET | `/places/nearby?lng=&lat=&radius_km=&limit=` | PostGIS `ST_DWithin` radius search (`distance_km`) |
+| POST / GET / PATCH / DELETE | `/places`, `/{id}` | Place CRUD with explicit-null rejection and disk cleanup |
+| POST / DELETE | `/places/{id}/visits`, `/{visit_id}` | Visit records (JSON body: `{"visit_date": "2026-07-20"}`) |
+| POST / PATCH / DELETE | `/places/{id}/albums`, `/{album_id}` | Album upload (≤10 MB, EXIF stripped), caption edit, delete |
+| GET | `/stats/*` | Summary, countries/provinces (`visited_only`), status breakdown, gap-filled timeline |
+| GET | `/ai/status` | AI configuration status |
+| POST | `/ai/chat` | Natural-language Q&A with tool trace, map highlights, and HITL proposals |
+| POST | `/ai/recap` | Grounded travel recap (deterministic fallback when LLM is unconfigured) |

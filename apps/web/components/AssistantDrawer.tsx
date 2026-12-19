@@ -1,0 +1,894 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+import { Drawer } from '@/components/ui/drawer';
+import { FieldLabel, Input, Select, Textarea } from '@/components/ui/input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import {
+  API_URL,
+  PLACE_STATUS_OPTIONS,
+  generateAiRecap,
+  getAiStatus,
+  getJson,
+  sendAiChat,
+  sendJson,
+  type ActionProposal,
+  type AiChatHistoryMessage,
+  type AiRecapResponse,
+  type AiStatus,
+  type CreatePlaceProposalData,
+  type GeoLookupResult,
+  type PlaceDetail,
+  type PlaceStatus,
+  type ToolCallTrace,
+} from '@/lib/atlas';
+
+type AssistantMode = 'chat' | 'recap';
+type RecapLanguage = 'en' | 'zh';
+
+interface ChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  degraded?: boolean;
+  highlightPlaceIds?: string[];
+  proposals?: ActionProposal[];
+  toolCalls?: ToolCallTrace[];
+  error?: boolean;
+}
+
+interface CountryOption {
+  iso: string;
+  name: string;
+}
+
+interface BoundaryCollection {
+  features: Array<{ properties?: Record<string, unknown> }>;
+}
+
+const MODE_OPTIONS = [
+  { value: 'chat', label: 'Chat' },
+  { value: 'recap', label: 'Recap' },
+] as const;
+
+const LANGUAGE_OPTIONS = [
+  { value: 'en', label: 'English' },
+  { value: 'zh', label: '中文' },
+] as const;
+
+const STARTER_PROMPTS = [
+  'Places within 200 km of Paris',
+  'Summarize my 2024 visits',
+  'Log a visit to Kyoto yesterday',
+  '我 2024 年去过哪些地方？',
+];
+
+function makeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function CreatePlaceProposalCard({
+  proposal,
+  onSaved,
+  onDismiss,
+}: {
+  proposal: Extract<ActionProposal, { kind: 'create_place' }>;
+  onSaved: (createdId: string) => void;
+  onDismiss: () => void;
+}) {
+  const [draft, setDraft] = useState<CreatePlaceProposalData>({ ...proposal.data });
+  const [saving, setSaving] = useState(false);
+  const [matching, setMatching] = useState(false);
+  const [status, setStatus] = useState<'pending' | 'saved' | 'dismissed'>('pending');
+  const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+
+  const update = <K extends keyof CreatePlaceProposalData>(
+    key: K,
+    value: CreatePlaceProposalData[K],
+  ) => setDraft((prev) => ({ ...prev, [key]: value }));
+
+  async function resolveRegion(lng: number, lat: number): Promise<GeoLookupResult | null> {
+    setMatching(true);
+    try {
+      const matched = await getJson<GeoLookupResult>(
+        `${API_URL}/geo/lookup?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`,
+      );
+      setDraft((prev) => ({
+        ...prev,
+        country_name: matched.country_name,
+        country_iso: matched.country_iso,
+        province_name: matched.province_name,
+        province_code: matched.province_code,
+      }));
+      return matched;
+    } catch {
+      return null;
+    } finally {
+      setMatching(false);
+    }
+  }
+
+  async function handleConfirm() {
+    if (submittingRef.current || status !== 'pending') return;
+    if (!draft.name.trim()) return setError('Place name is required.');
+    if (!Number.isFinite(draft.longitude) || draft.longitude < -180 || draft.longitude > 180) {
+      return setError('Longitude must be between -180 and 180.');
+    }
+    if (!Number.isFinite(draft.latitude) || draft.latitude < -90 || draft.latitude > 90) {
+      return setError('Latitude must be between -90 and 90.');
+    }
+
+    submittingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      let countryName = draft.country_name;
+      let countryIso = draft.country_iso;
+      let provinceName = draft.province_name;
+      let provinceCode = draft.province_code;
+
+      if (!countryIso || !countryName || !provinceCode || !provinceName) {
+        const matched = await resolveRegion(draft.longitude, draft.latitude);
+        if (matched && matched.province_code && matched.province_name) {
+          countryName = matched.country_name;
+          countryIso = matched.country_iso;
+          provinceName = matched.province_name;
+          provinceCode = matched.province_code;
+        }
+      }
+
+      if (!countryIso || !countryName || !provinceCode || !provinceName) {
+        setError('Could not match country and province from these coordinates.');
+        return;
+      }
+
+      const created = await sendJson<PlaceDetail>(`${API_URL}/places`, 'POST', {
+        name: draft.name.trim(),
+        longitude: draft.longitude,
+        latitude: draft.latitude,
+        status: draft.status,
+        visits:
+          draft.status !== 'wishlist' && draft.visit_date ? [draft.visit_date] : [],
+        description: draft.description?.trim() || null,
+        country_name: countryName,
+        country_iso: countryIso,
+        province_name: provinceName,
+        province_code: provinceCode,
+      });
+
+      setStatus('saved');
+      onSaved(created.id);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to save proposed place.');
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  if (status === 'saved') {
+    return (
+      <div className="border-l-2 border-[var(--accent)] pl-3 py-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+        Saved <span className="font-medium text-[var(--text)]">{draft.name}</span> to your atlas.
+      </div>
+    );
+  }
+
+  if (status === 'dismissed') {
+    return (
+      <div className="border-l-2 border-[var(--border)] pl-3 py-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+        Dismissed proposal: {proposal.data.name}
+      </div>
+    );
+  }
+
+  const regionLabel = [draft.province_name, draft.country_name].filter(Boolean).join(', ');
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4 space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[length:var(--text-body)] font-semibold text-[var(--text)]">
+            Proposed new place
+          </p>
+          <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+            {proposal.summary}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid gap-3">
+        <FieldLabel>
+          Name
+          <Input
+            value={draft.name}
+            onChange={(event) => update('name', event.target.value)}
+            maxLength={300}
+            className="bg-[var(--surface-solid)]"
+          />
+        </FieldLabel>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <FieldLabel>
+            Status
+            <Select
+              value={draft.status}
+              onChange={(event) => update('status', event.target.value as PlaceStatus)}
+              className="bg-[var(--surface-solid)]"
+            >
+              {PLACE_STATUS_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </FieldLabel>
+          <FieldLabel>
+            Visit date
+            <Input
+              type="date"
+              value={draft.visit_date ?? ''}
+              onChange={(event) => update('visit_date', event.target.value || null)}
+              disabled={draft.status === 'wishlist'}
+              className="tabular-nums bg-[var(--surface-solid)]"
+            />
+          </FieldLabel>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <FieldLabel>
+            Longitude
+            <Input
+              type="number"
+              step="any"
+              value={Number.isFinite(draft.longitude) ? draft.longitude : ''}
+              onChange={(event) => update('longitude', Number(event.target.value))}
+              className="tabular-nums bg-[var(--surface-solid)]"
+            />
+          </FieldLabel>
+          <FieldLabel>
+            Latitude
+            <Input
+              type="number"
+              step="any"
+              value={Number.isFinite(draft.latitude) ? draft.latitude : ''}
+              onChange={(event) => update('latitude', Number(event.target.value))}
+              className="tabular-nums bg-[var(--surface-solid)]"
+            />
+          </FieldLabel>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+          <span>{regionLabel || 'Region will be matched on save'}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void resolveRegion(draft.longitude, draft.latitude)}
+            disabled={matching || saving}
+          >
+            {matching ? 'Matching...' : 'Match coordinates'}
+          </Button>
+        </div>
+
+        <FieldLabel>
+          Description
+          <Textarea
+            rows={2}
+            value={draft.description ?? ''}
+            onChange={(event) => update('description', event.target.value || null)}
+            className="bg-[var(--surface-solid)]"
+          />
+        </FieldLabel>
+      </div>
+
+      {error && (
+        <p role="alert" className="text-[length:var(--text-sm)] text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+
+      <div className="flex items-center gap-2 pt-1">
+        <Button onClick={() => void handleConfirm()} disabled={saving}>
+          {saving ? 'Saving...' : 'Confirm and save'}
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setStatus('dismissed');
+            onDismiss();
+          }}
+          disabled={saving}
+        >
+          Dismiss
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AddVisitProposalCard({
+  proposal,
+  onSaved,
+  onDismiss,
+}: {
+  proposal: Extract<ActionProposal, { kind: 'add_visit' }>;
+  onSaved: () => void;
+  onDismiss: () => void;
+}) {
+  const [visitDate, setVisitDate] = useState(proposal.data.visit_date);
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<'pending' | 'saved' | 'dismissed'>('pending');
+  const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+
+  async function handleConfirm() {
+    if (submittingRef.current || status !== 'pending') return;
+    if (!visitDate) return setError('Visit date is required.');
+    submittingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await sendJson(`${API_URL}/places/${proposal.data.place_id}/visits`, 'POST', {
+        visit_date: visitDate,
+      });
+      setStatus('saved');
+      onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to log visit.');
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  if (status === 'saved') {
+    return (
+      <div className="border-l-2 border-[var(--accent)] pl-3 py-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+        Logged visit to <span className="font-medium text-[var(--text)]">{proposal.data.place_name}</span> on{' '}
+        <span className="tabular-nums">{visitDate}</span>.
+      </div>
+    );
+  }
+
+  if (status === 'dismissed') {
+    return (
+      <div className="border-l-2 border-[var(--border)] pl-3 py-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+        Dismissed visit proposal for {proposal.data.place_name}
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-4 space-y-3">
+      <div>
+        <p className="text-[length:var(--text-body)] font-semibold text-[var(--text)]">
+          Proposed visit for {proposal.data.place_name}
+        </p>
+        <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+          {proposal.summary}
+        </p>
+      </div>
+
+      <FieldLabel>
+        Visit date
+        <Input
+          type="date"
+          value={visitDate}
+          onChange={(event) => setVisitDate(event.target.value)}
+          className="tabular-nums bg-[var(--surface-solid)]"
+        />
+      </FieldLabel>
+
+      {error && (
+        <p role="alert" className="text-[length:var(--text-sm)] text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+
+      <div className="flex items-center gap-2 pt-1">
+        <Button onClick={() => void handleConfirm()} disabled={saving}>
+          {saving ? 'Saving...' : 'Confirm and save'}
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setStatus('dismissed');
+            onDismiss();
+          }}
+          disabled={saving}
+        >
+          Dismiss
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export interface AssistantDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  countryIso: string;
+  provinceCode: string;
+  highlightedPlaceIds: string[];
+  onHighlightPlaces: (ids: string[]) => void;
+  onClearHighlights: () => void;
+  onMutated: () => void | Promise<void>;
+}
+
+export default function AssistantDrawer({
+  open,
+  onClose,
+  countryIso,
+  provinceCode,
+  highlightedPlaceIds,
+  onHighlightPlaces,
+  onClearHighlights,
+  onMutated,
+}: AssistantDrawerProps) {
+  const [mode, setMode] = useState<AssistantMode>('chat');
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const [recapLanguage, setRecapLanguage] = useState<RecapLanguage>('en');
+  const [recapYear, setRecapYear] = useState('');
+  const [recapCountry, setRecapCountry] = useState('');
+  const [countries, setCountries] = useState<CountryOption[]>([]);
+  const [recapLoading, setRecapLoading] = useState(false);
+  const [recapError, setRecapError] = useState<string | null>(null);
+  const [recap, setRecap] = useState<AiRecapResponse | null>(null);
+
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+  const fetchedStatusRef = useRef(false);
+
+  useEffect(() => {
+    if (!open || fetchedStatusRef.current) return;
+    fetchedStatusRef.current = true;
+    const controller = new AbortController();
+    Promise.resolve()
+      .then(() => {
+        if (!controller.signal.aborted) setStatusLoading(true);
+        return getAiStatus(controller.signal);
+      })
+      .then((nextStatus) => {
+        if (!controller.signal.aborted) setAiStatus(nextStatus);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          fetchedStatusRef.current = false;
+          setAiStatus({
+            configured: false,
+            provider: null,
+            model: null,
+            message: 'Unable to check assistant configuration right now.',
+          });
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setStatusLoading(false);
+      });
+    return () => controller.abort();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || mode !== 'recap' || countries.length > 0) return;
+    const controller = new AbortController();
+    getJson<BoundaryCollection>('/data/countries.geojson', controller.signal)
+      .then((data) => {
+        const list = data.features
+          .map((feature) => ({
+            iso: String(feature.properties?.iso_code || ''),
+            name: String(feature.properties?.name || ''),
+          }))
+          .filter((item) => item.iso && item.name)
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+        setCountries(list);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [open, mode, countries.length]);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [turns.length, sending]);
+
+  function handleShowOnMap(ids: string[]) {
+    onHighlightPlaces(ids);
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      onClose();
+    }
+  }
+
+  async function submitPrompt(rawText: string) {
+    const trimmed = rawText.trim();
+    if (!trimmed || sending) return;
+
+    const history: AiChatHistoryMessage[] = turns
+      .filter((turn) => !turn.error)
+      .slice(-12)
+      .map((turn) => ({ role: turn.role, content: turn.content }));
+
+    const userTurn: ChatTurn = { id: makeId(), role: 'user', content: trimmed };
+    setTurns((prev) => [...prev, userTurn]);
+    setInput('');
+    setSending(true);
+
+    try {
+      const response = await sendAiChat({
+        message: trimmed,
+        history,
+        map_context: {
+          country_iso: countryIso || null,
+          province_code: provinceCode || null,
+          highlighted_ids: highlightedPlaceIds,
+        },
+      });
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: makeId(),
+          role: 'assistant',
+          content: response.reply,
+          degraded: response.degraded,
+          highlightPlaceIds: response.highlight_place_ids,
+          proposals: response.proposals,
+          toolCalls: response.tool_calls,
+        },
+      ]);
+    } catch (cause) {
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: makeId(),
+          role: 'assistant',
+          content:
+            cause instanceof Error ? cause.message : 'Unable to reach the assistant right now.',
+          error: true,
+        },
+      ]);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleGenerateRecap(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (recapLoading) return;
+    setRecapLoading(true);
+    setRecapError(null);
+    const parsedYear = recapYear.trim() ? Number(recapYear.trim()) : null;
+    if (parsedYear !== null && (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 2100)) {
+      setRecapLoading(false);
+      setRecapError('Enter a valid year between 1900 and 2100.');
+      return;
+    }
+
+    try {
+      const result = await generateAiRecap({
+        year: parsedYear,
+        country_iso: recapCountry || null,
+        language: recapLanguage,
+      });
+      setRecap(result);
+    } catch (cause) {
+      setRecapError(cause instanceof Error ? cause.message : 'Unable to generate recap.');
+    } finally {
+      setRecapLoading(false);
+    }
+  }
+
+  return (
+    <Drawer open={open} onClose={onClose} ariaLabel="Atlas assistant" size="lg" backdrop="mobile">
+      <header className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5">
+        <div className="space-y-3 min-w-0">
+          <div>
+            <h2 className="font-[family-name:var(--font-display)] text-[1.5rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)]">
+              Assistant
+            </h2>
+            <p className="mt-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+              Ask in English or 中文. Changes require your confirmation.
+            </p>
+          </div>
+          <SegmentedControl
+            ariaLabel="Assistant view"
+            value={mode}
+            options={MODE_OPTIONS}
+            onChange={setMode}
+          />
+        </div>
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close assistant">
+          <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+          </svg>
+        </Button>
+      </header>
+
+      {!statusLoading && aiStatus && !aiStatus.configured && (
+        <div className="border-b border-[var(--border)] bg-[var(--surface-muted)] px-6 py-3.5 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+          <p className="font-medium text-[var(--text)]">Model provider is not configured</p>
+          <p className="mt-0.5 leading-relaxed">
+            {aiStatus.message ||
+              'Set LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL on the API server to enable live chat responses. Recap and atlas fallback lookups remain available.'}
+          </p>
+        </div>
+      )}
+
+      {mode === 'chat' ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+            {turns.length === 0 ? (
+              <div className="space-y-4">
+                <p className="max-w-[54ch] text-[length:var(--text-body)] text-[var(--text-muted)]">
+                  Search nearby places, summarize trips by year or country, or propose new entries
+                  and visits to review before saving.
+                </p>
+                <div className="grid gap-2">
+                  {STARTER_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void submitPrompt(prompt)}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-left text-[length:var(--text-sm)] text-[var(--text)] cursor-pointer transition-[border-color,background-color] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border)]">
+                {turns.map((turn) => (
+                  <article key={turn.id} className="py-4 first:pt-0 space-y-3">
+                    <p className="text-[length:var(--text-sm)] font-medium text-[var(--text-muted)]">
+                      {turn.role === 'user' ? 'You' : 'Assistant'}
+                    </p>
+                    <p
+                      className={`max-w-[65ch] whitespace-pre-wrap text-[length:var(--text-body)] leading-relaxed ${
+                        turn.error ? 'text-[var(--danger)]' : 'text-[var(--text)]'
+                      }`}
+                    >
+                      {turn.content}
+                    </p>
+
+                    {turn.degraded && (
+                      <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                        Generated in fallback mode from your saved atlas data.
+                      </p>
+                    )}
+
+                    {turn.highlightPlaceIds && turn.highlightPlaceIds.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => handleShowOnMap(turn.highlightPlaceIds!)}
+                        >
+                          Show on map ({turn.highlightPlaceIds.length})
+                        </Button>
+                        {highlightedPlaceIds.length > 0 && (
+                          <Button variant="ghost" size="sm" onClick={onClearHighlights}>
+                            Clear highlight
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    {turn.proposals && turn.proposals.length > 0 && (
+                      <div className="space-y-3 pt-1">
+                        {turn.proposals.map((proposal) =>
+                          proposal.kind === 'create_place' ? (
+                            <CreatePlaceProposalCard
+                              key={proposal.id}
+                              proposal={proposal}
+                              onSaved={(createdId) => {
+                                void Promise.resolve(onMutated()).then(() => {
+                                  onHighlightPlaces([createdId]);
+                                });
+                              }}
+                              onDismiss={() => undefined}
+                            />
+                          ) : (
+                            <AddVisitProposalCard
+                              key={proposal.id}
+                              proposal={proposal}
+                              onSaved={() => {
+                                onMutated();
+                              }}
+                              onDismiss={() => undefined}
+                            />
+                          ),
+                        )}
+                      </div>
+                    )}
+
+                    {turn.toolCalls && turn.toolCalls.length > 0 && (
+                      <details className="group border-t border-[var(--border)] pt-2.5 text-[length:var(--text-sm)]">
+                        <summary className="cursor-pointer list-none font-medium text-[var(--text-muted)] hover:text-[var(--text)]">
+                          Tool trace ({turn.toolCalls.length})
+                        </summary>
+                        <ul className="mt-2 space-y-2 pl-3 border-l border-[var(--border)]">
+                          {turn.toolCalls.map((call, idx) => (
+                            <li key={`${turn.id}-tool-${idx}`} className="text-[var(--text-muted)]">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="font-medium text-[var(--text)]">{call.name}</span>
+                                {call.result_count !== null && (
+                                  <span className="tabular-nums">
+                                    {call.result_count} result{call.result_count === 1 ? '' : 's'}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 leading-snug">{call.summary}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {sending && (
+              <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                Searching your atlas...
+              </p>
+            )}
+            <div ref={scrollEndRef} />
+          </div>
+
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitPrompt(input);
+            }}
+            className="border-t border-[var(--border)] bg-[var(--surface-solid)] px-6 py-4 space-y-2.5"
+          >
+            <Textarea
+              rows={2}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  void submitPrompt(input);
+                }
+              }}
+              placeholder="Ask about places, trips, or log a visit..."
+              aria-label="Message assistant"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                {aiStatus?.model ? aiStatus.model : 'Press Enter to send'}
+              </span>
+              <Button type="submit" disabled={sending || !input.trim()}>
+                {sending ? 'Sending...' : 'Send'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+          <form onSubmit={handleGenerateRecap} className="space-y-4 border-b border-[var(--border)] pb-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[length:var(--text-sm)] font-medium text-[var(--text-muted)]">
+                Language
+              </span>
+              <SegmentedControl
+                ariaLabel="Recap language"
+                value={recapLanguage}
+                options={LANGUAGE_OPTIONS}
+                onChange={setRecapLanguage}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FieldLabel>
+                Year (optional)
+                <Input
+                  type="number"
+                  min={1900}
+                  max={2100}
+                  placeholder="All years"
+                  value={recapYear}
+                  onChange={(event) => setRecapYear(event.target.value)}
+                  className="tabular-nums"
+                />
+              </FieldLabel>
+              <FieldLabel>
+                Country (optional)
+                <Select
+                  value={recapCountry}
+                  onChange={(event) => setRecapCountry(event.target.value)}
+                >
+                  <option value="">Worldwide</option>
+                  {countries.map((item) => (
+                    <option key={item.iso} value={item.iso}>
+                      {item.name}
+                    </option>
+                  ))}
+                </Select>
+              </FieldLabel>
+            </div>
+
+            {recapError && (
+              <p role="alert" className="text-[length:var(--text-sm)] text-[var(--danger)]">
+                {recapError}
+              </p>
+            )}
+
+            <Button type="submit" disabled={recapLoading}>
+              {recapLoading ? 'Generating...' : 'Generate recap'}
+            </Button>
+          </form>
+
+          {recap && (
+            <article className="space-y-4">
+              <h3 className="font-[family-name:var(--font-display)] text-[1.375rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)]">
+                {recap.title}
+              </h3>
+
+              <dl className="flex flex-wrap gap-x-6 gap-y-2 border-y border-[var(--border)] py-3">
+                <div>
+                  <dt className="text-[length:var(--text-sm)] text-[var(--text-muted)]">Places</dt>
+                  <dd className="tabular-nums text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+                    {recap.stats.places}
+                  </dd>
+                </div>
+                <div className="border-l border-[var(--border)] pl-6">
+                  <dt className="text-[length:var(--text-sm)] text-[var(--text-muted)]">Visits</dt>
+                  <dd className="tabular-nums text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+                    {recap.stats.visits}
+                  </dd>
+                </div>
+                <div className="border-l border-[var(--border)] pl-6">
+                  <dt className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                    Countries
+                  </dt>
+                  <dd className="tabular-nums text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+                    {recap.stats.countries}
+                  </dd>
+                </div>
+              </dl>
+
+              <p className="max-w-[65ch] whitespace-pre-wrap text-[length:var(--text-body)] leading-relaxed text-[var(--text)]">
+                {recap.body}
+              </p>
+
+              {recap.degraded && (
+                <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                  Summary generated directly from your recorded visits without a live language model.
+                </p>
+              )}
+
+              {recap.highlight_place_ids.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleShowOnMap(recap.highlight_place_ids)}
+                  >
+                    Show on map ({recap.highlight_place_ids.length})
+                  </Button>
+                  {highlightedPlaceIds.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={onClearHighlights}>
+                      Clear highlight
+                    </Button>
+                  )}
+                </div>
+              )}
+            </article>
+          )}
+        </div>
+      )}
+    </Drawer>
+  );
+}

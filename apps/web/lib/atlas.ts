@@ -3,6 +3,8 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export type PlaceStatus = 'visited' | 'wishlist' | 'lived' | 'worked' | 'studied';
 export type ViewLevel = 'country' | 'province' | 'place';
+export type MapTheme = 'light' | 'dark';
+export type BasemapMode = 'atlas' | 'streets';
 
 export const PLACE_STATUS_OPTIONS: ReadonlyArray<{ value: PlaceStatus; label: string }> = [
   { value: 'visited', label: 'Visited' },
@@ -11,6 +13,14 @@ export const PLACE_STATUS_OPTIONS: ReadonlyArray<{ value: PlaceStatus; label: st
   { value: 'worked', label: 'Worked' },
   { value: 'studied', label: 'Studied' },
 ];
+
+export const PLACE_STATUS_LABELS: Record<PlaceStatus, string> = {
+  visited: 'Visited',
+  wishlist: 'Wishlist',
+  lived: 'Lived',
+  worked: 'Worked',
+  studied: 'Studied',
+};
 
 export interface Place {
   id: string;
@@ -23,6 +33,12 @@ export interface Place {
   province: string;
   province_code: string;
   cover_image?: string | null;
+}
+
+export type PlaceSummary = Place;
+
+export interface NearbyPlaceSummary extends PlaceSummary {
+  distance_km: number;
 }
 
 export interface Album {
@@ -94,29 +110,162 @@ export interface TimelinePoint {
   cumulative: number;
 }
 
+export interface AiStatus {
+  configured: boolean;
+  provider: string | null;
+  model: string | null;
+  message: string | null;
+}
+
+export interface AiChatHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AiMapContext {
+  country_iso: string | null;
+  province_code: string | null;
+  highlighted_ids: string[];
+}
+
+export interface ToolCallTrace {
+  name: string;
+  arguments: Record<string, unknown>;
+  result_count: number | null;
+  summary: string;
+}
+
+export interface CreatePlaceProposalData {
+  name: string;
+  longitude: number;
+  latitude: number;
+  status: PlaceStatus;
+  visit_date: string | null;
+  description: string | null;
+  country_name: string | null;
+  country_iso: string | null;
+  province_name: string | null;
+  province_code: string | null;
+}
+
+export interface AddVisitProposalData {
+  place_id: string;
+  place_name: string;
+  visit_date: string;
+}
+
+export type ActionProposal =
+  | {
+      id: string;
+      kind: 'create_place';
+      summary: string;
+      data: CreatePlaceProposalData;
+    }
+  | {
+      id: string;
+      kind: 'add_visit';
+      summary: string;
+      data: AddVisitProposalData;
+    };
+
+export interface AiChatResponse {
+  reply: string;
+  degraded: boolean;
+  highlight_place_ids: string[];
+  proposals: ActionProposal[];
+  tool_calls: ToolCallTrace[];
+}
+
+export interface AiRecapRequest {
+  year: number | null;
+  country_iso: string | null;
+  language: 'en' | 'zh';
+}
+
+export interface AiRecapResponse {
+  title: string;
+  body: string;
+  degraded: boolean;
+  highlight_place_ids: string[];
+  stats: {
+    places: number;
+    visits: number;
+    countries: number;
+  };
+}
+
 export const STATUS_COLORS: Record<PlaceStatus, string> = {
-  visited: '#22c55e',
-  wishlist: '#eab308',
-  lived: '#3b82f6',
-  worked: '#8b5cf6',
-  studied: '#f97316',
+  visited: '#2d6a4f',
+  wishlist: '#9e6b14',
+  lived: '#1d6373',
+  worked: '#5b4c7d',
+  studied: '#a44b30',
 };
 
-export type MapTheme = 'light' | 'dark';
+export const STATUS_COLORS_DARK: Record<PlaceStatus, string> = {
+  visited: '#64b28d',
+  wishlist: '#e0b059',
+  lived: '#58a4b0',
+  worked: '#a495c9',
+  studied: '#dd896c',
+};
+
+export function getStatusColor(status: string, theme: MapTheme = 'light'): string {
+  const palette = theme === 'dark' ? STATUS_COLORS_DARK : STATUS_COLORS;
+  return palette[status as PlaceStatus] ?? (theme === 'dark' ? '#9fb0bf' : '#4a5d6b');
+}
 
 export interface MapThemeColors {
   background: string;
   unlit: string;
   lit: string;
   outline: string;
+  graticule: string;
+  graticuleEquator: string;
+  clusterSmall: string;
+  clusterMedium: string;
+  clusterLarge: string;
+  clusterText: string;
+  pinStroke: string;
+  accent: string;
+  streetTiles: string;
 }
 
 export const MAP_THEMES: Record<MapTheme, MapThemeColors> = {
-  light: { background: '#f1f5f9', unlit: '#cbd5e1', lit: '#60a5fa', outline: '#ffffff' },
-  dark: { background: '#0f172a', unlit: '#334155', lit: '#3b82f6', outline: '#1e293b' },
+  light: {
+    background: '#dce6ec',
+    unlit: '#f4f0e8',
+    lit: '#4e8d9a',
+    outline: '#b4bec4',
+    graticule: 'rgba(27, 40, 50, 0.11)',
+    graticuleEquator: 'rgba(29, 99, 115, 0.22)',
+    clusterSmall: '#1d6373',
+    clusterMedium: '#154d5a',
+    clusterLarge: '#1b2832',
+    clusterText: '#faf7f1',
+    pinStroke: '#faf7f1',
+    accent: '#1d6373',
+    streetTiles: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+  },
+  dark: {
+    background: '#0b1520',
+    unlit: '#192b3d',
+    lit: '#428390',
+    outline: '#2b435b',
+    graticule: 'rgba(159, 176, 191, 0.13)',
+    graticuleEquator: 'rgba(88, 164, 176, 0.28)',
+    clusterSmall: '#58a4b0',
+    clusterMedium: '#3f8491',
+    clusterLarge: '#2b5f6c',
+    clusterText: '#0b1520',
+    pinStroke: '#0b1520',
+    accent: '#58a4b0',
+    streetTiles: 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+  },
 };
 
 export const THEME_STORAGE_KEY = 'atlas-theme';
+export const BASEMAP_STORAGE_KEY = 'atlas-basemap';
 export const STATS_STORAGE_KEY = 'atlas-stats-open';
 
 const SAFE_COVER_PATH = /^\/storage\/covers\/[a-f0-9]{32}\.(jpg|jpeg|png|webp|gif)$/;
@@ -195,4 +344,39 @@ export function uploadPlaceImage(placeId: string, file: File): Promise<Album> {
   const body = new FormData();
   body.append('image', file);
   return apiRequest<Album>(`${API_URL}/places/${placeId}/albums`, { method: 'POST', body });
+}
+
+export function findNearbyPlaces(
+  params: { lng: number; lat: number; radiusKm?: number; limit?: number },
+  signal?: AbortSignal,
+): Promise<NearbyPlaceSummary[]> {
+  const search = new URLSearchParams({
+    lng: String(params.lng),
+    lat: String(params.lat),
+    radius_km: String(params.radiusKm ?? 50),
+    limit: String(params.limit ?? 20),
+  });
+  return getJson<NearbyPlaceSummary[]>(`${API_URL}/places/nearby?${search.toString()}`, signal);
+}
+
+export function getAiStatus(signal?: AbortSignal): Promise<AiStatus> {
+  return getJson<AiStatus>(`${API_URL}/ai/status`, signal);
+}
+
+export function sendAiChat(
+  payload: {
+    message: string;
+    history: AiChatHistoryMessage[];
+    map_context?: AiMapContext;
+  },
+  signal?: AbortSignal,
+): Promise<AiChatResponse> {
+  return sendJson<AiChatResponse>(`${API_URL}/ai/chat`, 'POST', payload, signal);
+}
+
+export function generateAiRecap(
+  payload: AiRecapRequest,
+  signal?: AbortSignal,
+): Promise<AiRecapResponse> {
+  return sendJson<AiRecapResponse>(`${API_URL}/ai/recap`, 'POST', payload, signal);
 }

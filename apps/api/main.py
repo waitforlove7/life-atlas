@@ -13,7 +13,7 @@ from core.config import settings
 from core.database import engine
 from core.logging import configure_logging, request_id_var
 from core.storage import get_storage_dir
-from routers import albums, geo, places, stats
+from routers import ai, albums, geo, places, stats
 
 configure_logging(settings.log_level)
 logger = logging.getLogger("life_atlas.api")
@@ -77,6 +77,7 @@ app.include_router(places.router)
 app.include_router(stats.router)
 app.include_router(albums.router)
 app.include_router(geo.router)
+app.include_router(ai.router)
 app.mount("/storage", StaticFiles(directory=get_storage_dir()), name="storage")
 
 

@@ -4,20 +4,29 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 import AddPlaceDialog from './components/AddPlaceDialog';
 import PlaceDetailPanel from './components/PlaceDetailPanel';
-import MapLegend from '../components/MapLegend';
-import StatsPanel from '../components/StatsPanel';
-import { useAtlasMap } from '../hooks/useAtlasMap';
+import AssistantDrawer from '@/components/AssistantDrawer';
+import MapLegend from '@/components/MapLegend';
+import StatsPanel from '@/components/StatsPanel';
+import { Button } from '@/components/ui/button';
+import { Drawer } from '@/components/ui/drawer';
+import { Input } from '@/components/ui/input';
+import { useAtlasMap } from '@/hooks/useAtlasMap';
 import {
   API_URL,
+  BASEMAP_STORAGE_KEY,
+  PLACE_STATUS_OPTIONS,
   STATS_STORAGE_KEY,
   THEME_STORAGE_KEY,
   getJson,
+  getStatusColor,
+  type BasemapMode,
   type MapTheme,
   type Place,
+  type PlaceStatus,
   type StatusBreakdown,
   type Summary,
   type TimelinePoint,
-} from '../lib/atlas';
+} from '@/lib/atlas';
 
 function subscribeStorage(onStoreChange: () => void): () => void {
   window.addEventListener('storage', onStoreChange);
@@ -33,16 +42,28 @@ function setStoredPreference(key: string, value: string): void {
   window.dispatchEvent(new Event('atlas-storage'));
 }
 
-function useStoredTheme(): [MapTheme, () => void] {
+function useStoredTheme(): [MapTheme, (next: MapTheme) => void] {
   const theme = useSyncExternalStore<MapTheme>(
     subscribeStorage,
     () => (localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'),
     () => 'light',
   );
-  const toggleTheme = useCallback(() => {
-    setStoredPreference(THEME_STORAGE_KEY, theme === 'light' ? 'dark' : 'light');
-  }, [theme]);
-  return [theme, toggleTheme];
+  const setTheme = useCallback((next: MapTheme) => {
+    setStoredPreference(THEME_STORAGE_KEY, next);
+  }, []);
+  return [theme, setTheme];
+}
+
+function useStoredBasemap(): [BasemapMode, (next: BasemapMode) => void] {
+  const basemap = useSyncExternalStore<BasemapMode>(
+    subscribeStorage,
+    () => (localStorage.getItem(BASEMAP_STORAGE_KEY) === 'streets' ? 'streets' : 'atlas'),
+    () => 'atlas',
+  );
+  const setBasemap = useCallback((next: BasemapMode) => {
+    setStoredPreference(BASEMAP_STORAGE_KEY, next);
+  }, []);
+  return [basemap, setBasemap];
 }
 
 function useStoredStatsOpen(): [boolean, (next: boolean) => void] {
@@ -58,37 +79,65 @@ function useStoredStatsOpen(): [boolean, (next: boolean) => void] {
 }
 
 export default function Home() {
+  const [theme, setTheme] = useStoredTheme();
+  const [basemapMode, setBasemapMode] = useStoredBasemap();
+  const [showStats, setShowStats] = useStoredStatsOpen();
+
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [addingPlace, setAddingPlace] = useState(false);
-  const [theme, toggleTheme] = useStoredTheme();
-  const [showStats, setShowStats] = useStoredStatsOpen();
+  const [showAssistant, setShowAssistant] = useState(false);
+  const [showFilterBar, setShowFilterBar] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterStatuses, setFilterStatuses] = useState<PlaceStatus[]>([]);
+  const [highlightedPlaceIds, setHighlightedPlaceIds] = useState<string[]>([]);
+
   const [summary, setSummary] = useState<Summary | null>(null);
   const [breakdown, setBreakdown] = useState<StatusBreakdown[]>([]);
   const [timeline, setTimeline] = useState<TimelinePoint[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
   const handleSelectPlace = useCallback(
     (place: Place) => {
       setShowStats(false);
+      setShowAssistant(false);
       setError(null);
       setSelectedPlace(place);
     },
     [setShowStats],
   );
+
   const handleError = useCallback((message: string) => setError(message), []);
 
   const {
     mapContainer,
     level,
     countryName,
+    countryIso,
     provinceName,
     selectedProvince,
     loading,
+    totalPlacesCount,
+    visiblePlacesCount,
+    streetsOffline,
     showWorld,
     showProvince,
     refreshData,
-  } = useAtlasMap({ onSelectPlace: handleSelectPlace, onError: handleError, theme });
+    focusPlace,
+  } = useAtlasMap({
+    onSelectPlace: handleSelectPlace,
+    onError: handleError,
+    theme,
+    basemapMode,
+    filterStatuses,
+    searchQuery,
+    highlightedPlaceIds,
+  });
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
@@ -110,9 +159,21 @@ export default function Home() {
 
   const toggleStats = useCallback(() => {
     const next = !showStats;
-    setSelectedPlace(null);
+    if (next) {
+      setSelectedPlace(null);
+      setShowAssistant(false);
+    }
     setShowStats(next);
   }, [showStats, setShowStats]);
+
+  const toggleAssistant = useCallback(() => {
+    const next = !showAssistant;
+    if (next) {
+      setSelectedPlace(null);
+      setShowStats(false);
+    }
+    setShowAssistant(next);
+  }, [showAssistant, setShowStats]);
 
   useEffect(() => {
     if (!showStats) return;
@@ -141,62 +202,287 @@ export default function Home() {
     }
   }, [refreshData, showStats, loadStats]);
 
-  return (
-    <main className="atlas-shell" data-theme={theme}>
-      <div ref={mapContainer} id="map" />
+  const toggleFilterStatus = (status: PlaceStatus) => {
+    setFilterStatuses((current) =>
+      current.includes(status)
+        ? current.filter((item) => item !== status)
+        : [...current, status],
+    );
+  };
 
-      <div className="atlas-panel">
-        <header className="atlas-header-row">
-          <div>
-            <h1>Life Atlas</h1>
+  const hasActiveFilter = searchQuery.trim().length > 0 || filterStatuses.length > 0;
+
+  return (
+    <main className="atlas-shell relative h-dvh w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]" data-theme={theme}>
+      <div ref={mapContainer} id="map" className="h-full w-full" />
+
+      {/* Top floating masthead bar */}
+      <div className="pointer-events-none fixed top-4 left-4 right-4 z-10 flex flex-col items-start gap-2">
+        <header className="pointer-events-auto w-full md:w-auto max-w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)] backdrop-blur-md">
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2 md:px-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <h1 className="shrink-0 font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-none tracking-[-0.025em] text-[var(--text)]">
+                Life Atlas
+              </h1>
+
+              <span aria-hidden="true" className="hidden md:block h-4 w-px bg-[var(--border)]" />
+
+              <nav aria-label="Map level" className="hidden md:flex min-w-0 items-center gap-1 text-[length:var(--text-sm)]">
+                <button
+                  type="button"
+                  onClick={showWorld}
+                  disabled={level === 'country'}
+                  className="shrink-0 rounded-md px-1.5 py-1 text-[var(--accent)] cursor-pointer disabled:cursor-default disabled:text-[var(--text-muted)] disabled:font-medium hover:bg-[var(--surface-muted)] disabled:hover:bg-transparent transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                >
+                  World
+                </button>
+                {(countryName || level !== 'country') && (
+                  <>
+                    <span className="text-[var(--text-muted)]">/</span>
+                    <button
+                      type="button"
+                      onClick={showProvince}
+                      disabled={level === 'province'}
+                      className="max-w-[160px] truncate rounded-md px-1.5 py-1 text-[var(--accent)] cursor-pointer disabled:cursor-default disabled:text-[var(--text)] disabled:font-medium hover:bg-[var(--surface-muted)] disabled:hover:bg-transparent transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                    >
+                      {countryName || 'Region'}
+                    </button>
+                  </>
+                )}
+                {level === 'place' && provinceName && (
+                  <>
+                    <span className="text-[var(--text-muted)]">/</span>
+                    <span className="max-w-[160px] truncate px-1 py-1 font-medium text-[var(--text)]">
+                      {provinceName}
+                    </span>
+                  </>
+                )}
+              </nav>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <div className="hidden md:flex items-center gap-1 mr-1">
+                <Button
+                  variant={showFilterBar || hasActiveFilter ? 'navActive' : 'nav'}
+                  size="sm"
+                  onClick={() => setShowFilterBar((open) => !open)}
+                  aria-expanded={showFilterBar || hasActiveFilter}
+                  aria-controls="atlas-filter-bar"
+                >
+                  Search
+                </Button>
+                <Button
+                  variant={showStats ? 'navActive' : 'nav'}
+                  size="sm"
+                  onClick={toggleStats}
+                >
+                  Stats
+                </Button>
+                <Button
+                  variant={showAssistant ? 'navActive' : 'nav'}
+                  size="sm"
+                  onClick={toggleAssistant}
+                >
+                  Assistant
+                </Button>
+              </div>
+              <Button size="sm" onClick={() => setAddingPlace(true)}>
+                Add place
+              </Button>
+            </div>
           </div>
-          <nav aria-label="Map level">
-            <button type="button" onClick={showWorld} disabled={level === 'country'}>
-              Countries
-            </button>
-            <span>/</span>
-            <button
-              type="button"
-              onClick={showProvince}
-              disabled={level === 'country' || level === 'province'}
-            >
-              {countryName || 'Provinces'}
-            </button>
-            {level === 'place' && (
-              <>
-                <span>/</span>
-                <strong>{provinceName}</strong>
-              </>
-            )}
-          </nav>
-          <button type="button" className={showStats ? 'nav-active' : 'nav-action'} onClick={toggleStats}>
-            Stats
-          </button>
-          <button type="button" className="add-place-button" onClick={() => setAddingPlace(true)}>
-            + Add Place
-          </button>
-          <button type="button" onClick={toggleTheme} title="Toggle dark map style">
-            {theme === 'dark' ? 'Light' : 'Dark'}
-          </button>
+
+          {/* Mobile compact secondary strip */}
+          <div className="flex md:hidden items-center justify-between gap-2 border-t border-[var(--border)] px-3 py-1.5">
+            <nav aria-label="Map level" className="flex min-w-0 items-center gap-1 text-[length:var(--text-sm)]">
+              <button
+                type="button"
+                onClick={showWorld}
+                disabled={level === 'country'}
+                className="shrink-0 text-[var(--accent)] disabled:text-[var(--text-muted)] disabled:font-medium cursor-pointer disabled:cursor-default"
+              >
+                World
+              </button>
+              {countryName && (
+                <>
+                  <span className="text-[var(--text-muted)]">/</span>
+                  <button
+                    type="button"
+                    onClick={showProvince}
+                    disabled={level === 'province'}
+                    className="truncate max-w-[96px] text-[var(--accent)] disabled:text-[var(--text)] disabled:font-medium cursor-pointer disabled:cursor-default"
+                  >
+                    {countryName}
+                  </button>
+                </>
+              )}
+            </nav>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                variant={showFilterBar || hasActiveFilter ? 'navActive' : 'nav'}
+                size="sm"
+                className="px-2"
+                onClick={() => setShowFilterBar((open) => !open)}
+              >
+                Search
+              </Button>
+              <Button
+                variant={showStats ? 'navActive' : 'nav'}
+                size="sm"
+                className="px-2"
+                onClick={toggleStats}
+              >
+                Stats
+              </Button>
+              <Button
+                variant={showAssistant ? 'navActive' : 'nav'}
+                size="sm"
+                className="px-2"
+                onClick={toggleAssistant}
+              >
+                Assistant
+              </Button>
+            </div>
+          </div>
         </header>
-        <StatsPanel
-          open={showStats}
-          loading={statsLoading}
-          summary={summary}
-          breakdown={breakdown}
-          timeline={timeline}
-        />
+
+        {/* Expandable Search + Status filter strip */}
+        {(showFilterBar || hasActiveFilter) && (
+          <section
+            id="atlas-filter-bar"
+            aria-label="Filter places"
+            className="pointer-events-auto flex w-full md:w-auto max-w-[min(760px,calc(100vw-2rem))] flex-wrap items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 shadow-[var(--shadow)] backdrop-blur-md"
+          >
+            <Input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Filter by place, city, or country"
+              aria-label="Search places"
+              className="h-8 min-w-[200px] flex-1 bg-[var(--surface-solid)] text-[length:var(--text-sm)]"
+            />
+            <div
+              role="group"
+              aria-label="Filter by status"
+              className="flex flex-wrap items-center rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-0.5"
+            >
+              {PLACE_STATUS_OPTIONS.map((option) => {
+                const active = filterStatuses.includes(option.value);
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleFilterStatus(option.value)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[length:var(--text-sm)] font-medium cursor-pointer transition-[background-color,color] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      active
+                        ? 'bg-[var(--surface-solid)] text-[var(--text)] shadow-[0_1px_2px_rgba(27,40,50,0.12)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <i
+                      aria-hidden="true"
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{ backgroundColor: getStatusColor(option.value, theme) }}
+                    />
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="tabular-nums text-[length:var(--text-sm)] text-[var(--text-muted)] whitespace-nowrap">
+              {visiblePlacesCount} of {totalPlacesCount}
+            </span>
+            {hasActiveFilter && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterStatuses([]);
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </section>
+        )}
+
+        {/* Active AI highlight banner */}
+        {highlightedPlaceIds.length > 0 && (
+          <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-[var(--accent)] bg-[var(--surface-solid)] px-3.5 py-2 text-[length:var(--text-sm)] text-[var(--text)] shadow-[var(--shadow)]">
+            <span className="tabular-nums">
+              Highlighting {highlightedPlaceIds.length} place{highlightedPlaceIds.length === 1 ? '' : 's'}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[var(--accent)]"
+              onClick={() => setHighlightedPlaceIds([])}
+            >
+              Clear
+            </Button>
+          </div>
+        )}
       </div>
 
-      <aside
-        className={'detail-content' + (selectedPlace ? ' detail-content-open' : '')}
-        aria-label="Place details"
+      {/* Loading & error status messages */}
+      {(loading || error) && (
+        <div className="fixed right-4 top-20 md:top-4 z-10 flex flex-col items-end gap-2 max-w-[min(360px,calc(100vw-2rem))]">
+          {loading && (
+            <p className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2 text-[length:var(--text-sm)] text-[var(--text-muted)] shadow-[var(--shadow)]">
+              Loading atlas...
+            </p>
+          )}
+          {error && (
+            <div
+              role="alert"
+              className="flex items-center gap-3 rounded-xl border border-[var(--danger)] bg-[var(--surface-solid)] px-3.5 py-2 text-[length:var(--text-sm)] text-[var(--danger)] shadow-[var(--shadow)]"
+            >
+              <span>{error}</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 text-[var(--danger)]"
+                onClick={() => setError(null)}
+                aria-label="Dismiss error"
+              >
+                <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.6">
+                  <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+                </svg>
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bottom-left key + segmented appearance controls */}
+      <MapLegend
+        basemapMode={basemapMode}
+        onBasemapModeChange={setBasemapMode}
+        theme={theme}
+        onThemeChange={setTheme}
+        streetsOffline={streetsOffline}
+      />
+
+      {/* Place details slide-over drawer */}
+      <Drawer
+        open={Boolean(selectedPlace)}
+        onClose={() => setSelectedPlace(null)}
+        ariaLabel="Place details"
+        size="md"
+        backdrop="mobile"
       >
         {selectedPlace && (
           <PlaceDetailPanel
             key={selectedPlace.id}
             placeId={selectedPlace.id}
+            theme={theme}
             onClose={() => setSelectedPlace(null)}
+            onSelectNearby={(nearbyPlace) => {
+              setSelectedPlace(nearbyPlace);
+              focusPlace(nearbyPlace);
+            }}
             onUpdated={() => {
               void syncAll();
             }}
@@ -206,25 +492,32 @@ export default function Home() {
             }}
           />
         )}
-      </aside>
+      </Drawer>
 
-      <MapLegend />
+      {/* Statistics slide-over drawer */}
+      <StatsPanel
+        open={showStats}
+        onClose={() => setShowStats(false)}
+        loading={statsLoading}
+        theme={theme}
+        summary={summary}
+        breakdown={breakdown}
+        timeline={timeline}
+      />
 
-      {loading && <div className="map-message">Loading Atlas...</div>}
-      {error && (
-        <div className="map-message error" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className="message-dismiss"
-            onClick={() => setError(null)}
-            aria-label="Dismiss error"
-          >
-            x
-          </button>
-        </div>
-      )}
+      {/* AI Assistant slide-over drawer */}
+      <AssistantDrawer
+        open={showAssistant}
+        onClose={() => setShowAssistant(false)}
+        countryIso={countryIso}
+        provinceCode={selectedProvince?.provinceCode ?? ''}
+        highlightedPlaceIds={highlightedPlaceIds}
+        onHighlightPlaces={setHighlightedPlaceIds}
+        onClearHighlights={() => setHighlightedPlaceIds([])}
+        onMutated={() => syncAll()}
+      />
 
+      {/* Add place modal */}
       {addingPlace && (
         <AddPlaceDialog
           initialSelection={selectedProvince}

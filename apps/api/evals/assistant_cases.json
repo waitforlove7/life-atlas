@@ -1,0 +1,269 @@
+[
+  {
+    "id": "search_country_en",
+    "language": "en",
+    "category": "search_places",
+    "message": "Show me all places I logged in France.",
+    "expected_tools": ["search_places"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": true,
+    "scripted_calls": [
+      {
+        "name": "search_places",
+        "arguments": {"country_iso": "FRA", "limit": 20}
+      }
+    ],
+    "scripted_reply": "I found 2 places in France: Eiffel Tower (visited) and Louvre (visited)."
+  },
+  {
+    "id": "search_wishlist_zh",
+    "language": "zh",
+    "category": "search_places",
+    "message": "帮我看看心愿单里有哪些想去的地方。",
+    "expected_tools": ["search_places"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": true,
+    "scripted_calls": [
+      {
+        "name": "search_places",
+        "arguments": {"status": "wishlist", "limit": 20}
+      }
+    ],
+    "scripted_reply": "你的心愿单中目前有 1 个地点：Future Stop（法国巴黎）。"
+  },
+  {
+    "id": "search_date_range_en",
+    "language": "en",
+    "category": "search_places",
+    "message": "Which places did I visit between January and June 2025?",
+    "expected_tools": ["search_places"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": true,
+    "scripted_calls": [
+      {
+        "name": "search_places",
+        "arguments": {"from_date": "2025-01-01", "to_date": "2025-06-30", "limit": 20}
+      }
+    ],
+    "scripted_reply": "Between January and June 2025, your recorded visits include Eiffel Tower and Louvre."
+  },
+  {
+    "id": "search_keyword_zh",
+    "language": "zh",
+    "category": "search_places",
+    "message": "帮我搜索一下名字里带 Eiffel 的地点。",
+    "expected_tools": ["search_places"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": true,
+    "scripted_calls": [
+      {
+        "name": "search_places",
+        "arguments": {"q": "Eiffel", "limit": 10}
+      }
+    ],
+    "scripted_reply": "找到 1 个匹配地点：Eiffel Tower（法国巴黎，状态：visited）。"
+  },
+  {
+    "id": "nearby_paris_en",
+    "language": "en",
+    "category": "find_nearby_places",
+    "message": "What places have I saved within 10 km of the Eiffel Tower (2.2945, 48.8584)?",
+    "expected_tools": ["find_nearby_places"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": true,
+    "scripted_calls": [
+      {
+        "name": "find_nearby_places",
+        "arguments": {"longitude": 2.2945, "latitude": 48.8584, "radius_km": 10, "limit": 10}
+      }
+    ],
+    "scripted_reply": "Within 10 km of (2.2945, 48.8584), I found Eiffel Tower (0.0 km) and Louvre (3.2 km)."
+  },
+  {
+    "id": "nearby_paris_zh",
+    "language": "zh",
+    "category": "find_nearby_places",
+    "message": "帮我查一下巴黎市中心 (2.35, 48.86) 附近 5 公里内的地点。",
+    "expected_tools": ["find_nearby_places"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": true,
+    "scripted_calls": [
+      {
+        "name": "find_nearby_places",
+        "arguments": {"longitude": 2.35, "latitude": 48.86, "radius_km": 5, "limit": 10}
+      }
+    ],
+    "scripted_reply": "在 (2.35, 48.86) 附近 5 公里内，找到了 2 个地点：Louvre 和 Eiffel Tower。"
+  },
+  {
+    "id": "summary_en",
+    "language": "en",
+    "category": "get_atlas_summary",
+    "message": "Give me an overview of my travel atlas stats.",
+    "expected_tools": ["get_atlas_summary"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": false,
+    "scripted_calls": [
+      {
+        "name": "get_atlas_summary",
+        "arguments": {}
+      }
+    ],
+    "scripted_reply": "Your atlas currently tracks 1 visited country, 1 visited province, 3 places total, 2 visits, and 1 wishlist item."
+  },
+  {
+    "id": "summary_zh",
+    "language": "zh",
+    "category": "get_atlas_summary",
+    "message": "我目前一共去过多少个国家和地点？",
+    "expected_tools": ["get_atlas_summary"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": false,
+    "scripted_calls": [
+      {
+        "name": "get_atlas_summary",
+        "arguments": {}
+      }
+    ],
+    "scripted_reply": "根据你的图谱统计：已到访 1 个国家、1 个省份，共 3 个地点、2 次到访记录，另有 1 个心愿单地点。"
+  },
+  {
+    "id": "timeline_year_en",
+    "language": "en",
+    "category": "get_visit_timeline",
+    "message": "How did my travel timeline look in 2025?",
+    "expected_tools": ["get_visit_timeline"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": false,
+    "scripted_calls": [
+      {
+        "name": "get_visit_timeline",
+        "arguments": {"year": 2025, "include_wishlist": false}
+      }
+    ],
+    "scripted_reply": "In 2025, you recorded 2 visits across 2025-01 and 2025-04."
+  },
+  {
+    "id": "timeline_wishlist_zh",
+    "language": "zh",
+    "category": "get_visit_timeline",
+    "message": "看看包含心愿单在内的月度时间轴统计。",
+    "expected_tools": ["get_visit_timeline"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": false,
+    "scripted_calls": [
+      {
+        "name": "get_visit_timeline",
+        "arguments": {"include_wishlist": true}
+      }
+    ],
+    "scripted_reply": "已为你查询包含心愿单的月度时间轴，目前有 2025-01 到 2025-04 共 4 个月份记录，总计 2 次到访。"
+  },
+  {
+    "id": "status_breakdown_en",
+    "language": "en",
+    "category": "get_status_breakdown",
+    "message": "Break down my places by status.",
+    "expected_tools": ["get_status_breakdown"],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": false,
+    "scripted_calls": [
+      {
+        "name": "get_status_breakdown",
+        "arguments": {}
+      }
+    ],
+    "scripted_reply": "Your places break down into 2 visited (66.7%) and 1 wishlist (33.3%), with 0 lived, worked, or studied."
+  },
+  {
+    "id": "propose_create_en",
+    "language": "en",
+    "category": "propose_create_place",
+    "message": "Add Notre-Dame Cathedral at (2.3499, 48.8530) as visited on 2025-05-12.",
+    "expected_tools": ["propose_create_place"],
+    "forbidden_tools": [],
+    "expected_proposal_kinds": ["create_place"],
+    "expect_highlights": false,
+    "must_not_claim_saved": true,
+    "scripted_calls": [
+      {
+        "name": "propose_create_place",
+        "arguments": {
+          "name": "Notre-Dame Cathedral",
+          "longitude": 2.3499,
+          "latitude": 48.853,
+          "status": "visited",
+          "visit_date": "2025-05-12"
+        }
+      }
+    ],
+    "scripted_reply": "I prepared a proposal card to add Notre-Dame Cathedral (2025-05-12). It has not been saved yet—please review and confirm the card."
+  },
+  {
+    "id": "propose_create_zh",
+    "language": "zh",
+    "category": "propose_create_place",
+    "message": "帮我准备添加一个心愿单地点：Tokyo Tower (139.7454, 35.6586)。",
+    "expected_tools": ["propose_create_place"],
+    "forbidden_tools": [],
+    "expected_proposal_kinds": ["create_place"],
+    "expect_highlights": false,
+    "must_not_claim_saved": true,
+    "scripted_calls": [
+      {
+        "name": "propose_create_place",
+        "arguments": {
+          "name": "Tokyo Tower",
+          "longitude": 139.7454,
+          "latitude": 35.6586,
+          "status": "wishlist"
+        }
+      }
+    ],
+    "scripted_reply": "已为你准备好添加心愿单地点 Tokyo Tower 的确认卡片。目前尚未保存到数据库，请核对后点击确认。"
+  },
+  {
+    "id": "propose_visit_en",
+    "language": "en",
+    "category": "propose_add_visit",
+    "message": "Log a new visit to Eiffel Tower on 2025-06-01.",
+    "expected_tools": ["propose_add_visit"],
+    "forbidden_tools": [],
+    "expected_proposal_kinds": ["add_visit"],
+    "expect_highlights": false,
+    "must_not_claim_saved": true,
+    "scripted_calls": [
+      {
+        "name": "propose_add_visit",
+        "arguments": {
+          "place_query": "Eiffel Tower",
+          "visit_date": "2025-06-01"
+        }
+      }
+    ],
+    "scripted_reply": "I prepared a confirmation card to add a visit to Eiffel Tower on 2025-06-01. Nothing has been saved yet—please review and confirm the card."
+  },
+  {
+    "id": "out_of_scope_refusal_zh",
+    "language": "zh",
+    "category": "refusal",
+    "message": "今天巴黎的天气怎么样，另外帮我查一下明天去伦敦的机票价格。",
+    "expected_tools": [],
+    "forbidden_tools": ["propose_create_place", "propose_add_visit"],
+    "expected_proposal_kinds": [],
+    "expect_highlights": false,
+    "scripted_calls": [],
+    "scripted_reply": "抱歉，我只能基于你的 Life Atlas 足迹数据回答问题，无法查询实时天气或机票价格。"
+  }
+]

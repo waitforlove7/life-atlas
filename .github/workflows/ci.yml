@@ -47,6 +47,7 @@ jobs:
       - run: ruff check .
       - run: alembic upgrade head
       - run: pytest -v
+      - run: python ../../scripts/eval_assistant.py
 
   web:
     runs-on: ubuntu-latest

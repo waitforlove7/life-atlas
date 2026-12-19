@@ -3,18 +3,25 @@
 import Image from 'next/image';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { Button } from '@/components/ui/button';
+import { FieldLabel, Input, Select, Textarea } from '@/components/ui/input';
 import {
   API_URL,
+  PLACE_STATUS_LABELS,
   PLACE_STATUS_OPTIONS,
+  findNearbyPlaces,
   getJson,
+  getStatusColor,
   resolveImageUrl,
   sendJson,
   uploadPlaceImage,
   type Album,
+  type MapTheme,
+  type NearbyPlaceSummary,
   type PlaceDetail,
   type PlaceStatus,
   type Visit,
-} from '../../lib/atlas';
+} from '@/lib/atlas';
 
 interface FormValues {
   name: string;
@@ -34,18 +41,23 @@ const fromPlace = (place: PlaceDetail): FormValues => ({
 
 export default function PlaceDetailPanel({
   placeId,
+  theme,
   onClose,
+  onSelectNearby,
   onUpdated,
   onDeleted,
 }: {
   placeId: string;
+  theme: MapTheme;
   onClose: () => void;
+  onSelectNearby: (place: NearbyPlaceSummary) => void;
   onUpdated: () => void;
   onDeleted: () => void;
 }) {
   const imageInput = useRef<HTMLInputElement>(null);
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [values, setValues] = useState<FormValues | null>(null);
+  const [nearby, setNearby] = useState<NearbyPlaceSummary[]>([]);
   const [newVisitDate, setNewVisitDate] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -62,6 +74,7 @@ export default function PlaceDetailPanel({
       const data = await getJson<PlaceDetail>(`${API_URL}/places/${placeId}`, signal);
       setPlace(data);
       setValues(fromPlace(data));
+      return data;
     },
     [placeId],
   );
@@ -72,6 +85,14 @@ export default function PlaceDetailPanel({
       .then((data) => {
         setPlace(data);
         setValues(fromPlace(data));
+        return findNearbyPlaces(
+          { lng: data.longitude, lat: data.latitude, radiusKm: 100, limit: 8 },
+          controller.signal,
+        ).catch(() => [] as NearbyPlaceSummary[]);
+      })
+      .then((nearbyList) => {
+        if (controller.signal.aborted) return;
+        setNearby(nearbyList.filter((item) => item.id !== placeId).slice(0, 6));
       })
       .catch((cause) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
@@ -82,14 +103,6 @@ export default function PlaceDetailPanel({
       });
     return () => controller.abort();
   }, [placeId]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   const update = <K extends keyof FormValues>(key: K, value: FormValues[K]) =>
     setValues((current) => (current ? { ...current, [key]: value } : current));
@@ -240,246 +253,362 @@ export default function PlaceDetailPanel({
     }
   }
 
-  if (loading && !place) return <p className="detail-loading">Loading place details...</p>;
-  if (!place || !values) return <p className="form-error">{error || 'Place details unavailable.'}</p>;
+  if (loading && !place) {
+    return (
+      <div className="flex h-full flex-col">
+        <header className="flex items-center justify-between border-b border-[var(--border)] px-6 py-5">
+          <span className="text-[length:var(--text-body)] text-[var(--text-muted)]">
+            Loading place details...
+          </span>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close panel">
+            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+            </svg>
+          </Button>
+        </header>
+      </div>
+    );
+  }
+
+  if (!place || !values) {
+    return (
+      <div className="flex h-full flex-col p-6 gap-4">
+        <div className="flex items-center justify-between">
+          <p role="alert" className="text-[length:var(--text-body)] text-[var(--danger)]">
+            {error || 'Place details unavailable.'}
+          </p>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close panel">
+            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+            </svg>
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const coverSrc = resolveImageUrl(place.cover_image);
+  const statusColor = getStatusColor(place.status, theme);
 
   return (
-    <>
-      <div className="detail-header">
-        <div>
-          <p className="detail-location">
-            {place.province}, {place.country}
+    <div className="flex h-full flex-col">
+      <header className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5">
+        <div className="min-w-0">
+          <h2 className="font-[family-name:var(--font-display)] text-[1.5rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)] break-words">
+            {place.name}
+          </h2>
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+            <span>
+              {place.province}, {place.country}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[var(--text)] font-medium">
+              <i
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full shrink-0"
+                style={{ backgroundColor: statusColor }}
+              />
+              {PLACE_STATUS_LABELS[place.status] ?? place.status}
+            </span>
           </p>
-          <h2 className="detail-name">{place.name}</h2>
-          <span className={`status-badge ${place.status}`}>{place.status}</span>
         </div>
-        <button className="detail-close" type="button" onClick={onClose} aria-label="Close panel">
-          x
-        </button>
-      </div>
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close place details">
+          <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+          </svg>
+        </Button>
+      </header>
 
-      {coverSrc && (
-        <div className="detail-cover">
-          <Image src={coverSrc} alt={`${place.name} cover`} fill unoptimized sizes="460px" />
-          <button type="button" onClick={() => void setCover(null)}>
-            Clear cover
-          </button>
-        </div>
-      )}
-
-      <form className="detail-editor" onSubmit={save}>
-        <label>
-          Name
-          <input
-            value={values.name}
-            onChange={(event) => update('name', event.target.value)}
-            maxLength={300}
-            required
-          />
-        </label>
-        <div className="form-grid detail-location-grid">
-          <label>
-            Longitude
-            <input
-              value={values.longitude}
-              onChange={(event) => update('longitude', event.target.value)}
-              inputMode="decimal"
-            />
-          </label>
-          <label>
-            Latitude
-            <input
-              value={values.latitude}
-              onChange={(event) => update('latitude', event.target.value)}
-              inputMode="decimal"
-            />
-          </label>
-          <label>
-            Status
-            <select
-              value={values.status}
-              onChange={(event) => update('status', event.target.value as PlaceStatus)}
+      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        {coverSrc && (
+          <div className="relative h-48 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]">
+            <Image src={coverSrc} alt={`${place.name} cover`} fill unoptimized sizes="460px" className="object-cover" />
+            <Button
+              variant="secondary"
+              size="sm"
+              className="absolute right-2.5 bottom-2.5"
+              onClick={() => void setCover(null)}
             >
-              {PLACE_STATUS_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+              Clear cover
+            </Button>
+          </div>
+        )}
 
-        <section className="detail-visits">
-          <h3>Visits ({place.visits.length})</h3>
+        <form onSubmit={save} className="grid gap-4">
+          <FieldLabel>
+            Name
+            <Input
+              value={values.name}
+              onChange={(event) => update('name', event.target.value)}
+              maxLength={300}
+              required
+            />
+          </FieldLabel>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <FieldLabel>
+              Longitude
+              <Input
+                value={values.longitude}
+                onChange={(event) => update('longitude', event.target.value)}
+                inputMode="decimal"
+                className="tabular-nums"
+              />
+            </FieldLabel>
+            <FieldLabel>
+              Latitude
+              <Input
+                value={values.latitude}
+                onChange={(event) => update('latitude', event.target.value)}
+                inputMode="decimal"
+                className="tabular-nums"
+              />
+            </FieldLabel>
+            <FieldLabel>
+              Status
+              <Select
+                value={values.status}
+                onChange={(event) => update('status', event.target.value as PlaceStatus)}
+              >
+                {PLACE_STATUS_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </FieldLabel>
+          </div>
+
+          <FieldLabel>
+            Description
+            <Textarea
+              rows={3}
+              maxLength={5000}
+              value={values.description}
+              onChange={(event) => update('description', event.target.value)}
+            />
+          </FieldLabel>
+
+          {error && (
+            <p role="alert" className="text-[length:var(--text-sm)] text-[var(--danger)]">
+              {error}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : 'Save changes'}
+            </Button>
+            {confirmDeletePlace ? (
+              <>
+                <Button variant="danger" onClick={() => void removePlace()} disabled={saving}>
+                  Confirm delete
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => setConfirmDeletePlace(false)}
+                  disabled={saving}
+                >
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="dangerGhost"
+                onClick={() => setConfirmDeletePlace(true)}
+                disabled={saving}
+              >
+                Delete place
+              </Button>
+            )}
+          </div>
+        </form>
+
+        <section className="border-t border-[var(--border)] pt-5 space-y-3">
+          <h3 className="text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+            Visits <span className="tabular-nums text-[var(--text-muted)] font-normal">({place.visits.length})</span>
+          </h3>
           {place.status === 'wishlist' ? (
-            <p className="detail-hint">Change status from Wishlist before logging visit dates.</p>
+            <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+              Change status from Wishlist before logging visit dates.
+            </p>
           ) : (
-            <div className="visit-form-row">
-              <input
+            <div className="flex gap-2">
+              <Input
                 type="date"
                 value={newVisitDate}
                 onChange={(event) => setNewVisitDate(event.target.value)}
+                className="tabular-nums flex-1"
               />
-              <button type="button" onClick={() => void addVisit()}>
+              <Button variant="secondary" onClick={() => void addVisit()}>
                 Add visit
-              </button>
+              </Button>
             </div>
           )}
           {place.visits.length > 0 && (
-            <ul className="visit-dates-list">
+            <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
               {place.visits.map((visit) => (
-                <li key={visit.id}>
-                  {visit.visit_date}
-                  <button
-                    type="button"
+                <li
+                  key={visit.id}
+                  className="flex items-center justify-between py-2 text-[length:var(--text-body)] tabular-nums"
+                >
+                  <span>{visit.visit_date}</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-[var(--text-muted)] hover:text-[var(--danger)]"
                     aria-label={`Remove visit ${visit.visit_date}`}
                     onClick={() => void removeVisit(visit.id)}
                   >
-                    x
-                  </button>
+                    Remove
+                  </Button>
                 </li>
               ))}
             </ul>
           )}
         </section>
 
-        <label>
-          Description
-          <textarea
-            rows={3}
-            maxLength={5000}
-            value={values.description}
-            onChange={(event) => update('description', event.target.value)}
-          />
-        </label>
-
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-
-        <div className="detail-actions">
-          <button type="submit" disabled={saving}>
-            {saving ? 'Saving...' : 'Save changes'}
-          </button>
-          {confirmDeletePlace ? (
-            <>
-              <button
-                type="button"
-                className="danger-solid"
-                onClick={() => void removePlace()}
-                disabled={saving}
-              >
-                Confirm delete
-              </button>
-              <button
-                type="button"
-                className="secondary-link"
-                onClick={() => setConfirmDeletePlace(false)}
-                disabled={saving}
-              >
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="danger-link"
-              onClick={() => setConfirmDeletePlace(true)}
-              disabled={saving}
-            >
-              Delete place
-            </button>
-          )}
-        </div>
-      </form>
-
-      <section className="detail-photos">
-        <h3>Photos ({place.albums.length})</h3>
-        <div className="detail-upload">
-          <input ref={imageInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple />
-          <button type="button" onClick={() => void uploadImages()} disabled={uploading}>
-            {uploading ? 'Uploading...' : 'Upload'}
-          </button>
-        </div>
-        {place.albums.length > 0 && (
-          <div className="detail-albums">
-            {place.albums.map((album) => {
-              const src = resolveImageUrl(album.image_url);
-              const isCover = place.cover_image === album.image_url;
-              return (
-                <figure key={album.id} className={isCover ? 'is-cover' : undefined}>
-                  <div className="album-thumb">
-                    {src ? (
-                      <Image src={src} alt={album.caption || place.name} fill unoptimized sizes="160px" />
-                    ) : (
-                      <span className="detail-hint">Invalid image URL</span>
-                    )}
-                  </div>
-                  {(album.caption || album.taken_at) && editingId !== album.id && (
-                    <figcaption>
-                      {album.caption && <span className="album-caption">{album.caption}</span>}
-                      {album.taken_at && <span className="album-date">{album.taken_at}</span>}
-                    </figcaption>
-                  )}
-                  {editingId === album.id ? (
-                    <div className="album-edit">
-                      <input
-                        value={captionDraft}
-                        onChange={(event) => setCaptionDraft(event.target.value)}
-                        maxLength={500}
-                        placeholder="Caption"
-                      />
-                      <input
-                        type="date"
-                        value={takenAtDraft}
-                        onChange={(event) => setTakenAtDraft(event.target.value)}
-                      />
-                      <button type="button" onClick={() => void saveAlbum(album.id)}>
-                        Save
-                      </button>
-                      <button type="button" onClick={() => setEditingId(null)}>
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="album-controls">
-                      {!isCover && (
-                        <button type="button" onClick={() => void setCover(album.image_url)}>
-                          Cover
-                        </button>
-                      )}
-                      <button type="button" onClick={() => startEdit(album)}>
-                        Edit
-                      </button>
-                      {confirmDeleteAlbumId === album.id ? (
-                        <button
-                          type="button"
-                          className="danger-solid"
-                          onClick={() => void deleteImage(album.id)}
-                        >
-                          Confirm
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="danger-link"
-                          onClick={() => setConfirmDeleteAlbumId(album.id)}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </figure>
-              );
-            })}
+        <section className="border-t border-[var(--border)] pt-5 space-y-3">
+          <h3 className="text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+            Photos <span className="tabular-nums text-[var(--text-muted)] font-normal">({place.albums.length})</span>
+          </h3>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
+            <Input
+              ref={imageInput}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              multiple
+              className="h-auto py-1.5"
+            />
+            <Button variant="secondary" onClick={() => void uploadImages()} disabled={uploading}>
+              {uploading ? 'Uploading...' : 'Upload'}
+            </Button>
           </div>
+          {place.albums.length > 0 && (
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              {place.albums.map((album) => {
+                const src = resolveImageUrl(album.image_url);
+                const isCover = place.cover_image === album.image_url;
+                return (
+                  <figure
+                    key={album.id}
+                    className={`overflow-hidden rounded-xl border bg-[var(--surface-muted)] ${
+                      isCover ? 'border-[var(--accent)]' : 'border-[var(--border)]'
+                    }`}
+                  >
+                    <div className="relative aspect-[4/3] w-full">
+                      {src ? (
+                        <Image
+                          src={src}
+                          alt={album.caption || place.name}
+                          fill
+                          unoptimized
+                          sizes="180px"
+                          className="object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-full items-center justify-center p-2 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                          Invalid image URL
+                        </span>
+                      )}
+                    </div>
+                    {(album.caption || album.taken_at) && editingId !== album.id && (
+                      <figcaption className="grid gap-0.5 px-2.5 py-2 text-[length:var(--text-sm)]">
+                        {album.caption && (
+                          <span className="text-[var(--text)] leading-snug">{album.caption}</span>
+                        )}
+                        {album.taken_at && (
+                          <span className="tabular-nums text-[var(--text-muted)]">
+                            {album.taken_at}
+                          </span>
+                        )}
+                      </figcaption>
+                    )}
+                    {editingId === album.id ? (
+                      <div className="grid gap-2 border-t border-[var(--border)] p-2.5">
+                        <Input
+                          value={captionDraft}
+                          onChange={(event) => setCaptionDraft(event.target.value)}
+                          maxLength={500}
+                          placeholder="Caption"
+                        />
+                        <Input
+                          type="date"
+                          value={takenAtDraft}
+                          onChange={(event) => setTakenAtDraft(event.target.value)}
+                          className="tabular-nums"
+                        />
+                        <div className="flex gap-1.5">
+                          <Button size="sm" onClick={() => void saveAlbum(album.id)}>
+                            Save
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => setEditingId(null)}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1 border-t border-[var(--border)] p-1.5">
+                        {!isCover && (
+                          <Button variant="ghost" size="sm" onClick={() => void setCover(album.image_url)}>
+                            Cover
+                          </Button>
+                        )}
+                        <Button variant="ghost" size="sm" onClick={() => startEdit(album)}>
+                          Edit
+                        </Button>
+                        {confirmDeleteAlbumId === album.id ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => void deleteImage(album.id)}
+                          >
+                            Confirm
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-[var(--danger)]"
+                            onClick={() => setConfirmDeleteAlbumId(album.id)}
+                          >
+                            Delete
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </figure>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {nearby.length > 0 && (
+          <section className="border-t border-[var(--border)] pt-5 space-y-2.5">
+            <h3 className="text-[length:var(--text-heading)] font-semibold text-[var(--text)]">
+              Nearby places
+            </h3>
+            <ul className="divide-y divide-[var(--border)]">
+              {nearby.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectNearby(item)}
+                    className="flex w-full items-center justify-between gap-3 py-2.5 text-left cursor-pointer transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[var(--accent)]"
+                  >
+                    <span className="min-w-0 truncate text-[length:var(--text-body)] font-medium">
+                      {item.name}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                      {item.distance_km.toFixed(1)} km
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
-      </section>
-    </>
+      </div>
+    </div>
   );
 }

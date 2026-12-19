@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { Button } from '@/components/ui/button';
+import { FieldLabel, Input, Select, Textarea } from '@/components/ui/input';
 import {
   API_URL,
   MAX_IMAGE_BYTES,
@@ -13,7 +15,7 @@ import {
   type PlaceDetail,
   type PlaceStatus,
   type SelectedProvince,
-} from '../../lib/atlas';
+} from '@/lib/atlas';
 
 interface FormValues {
   name: string;
@@ -263,7 +265,7 @@ export default function AddPlaceDialog({
       const detail = cause instanceof Error ? cause.message : 'Unable to save place.';
       setError(
         activePlaceId
-          ? `Place was saved, but uploading failed: ${detail} Click Retry to finish uploading.`
+          ? `Place was saved, but uploading failed: ${detail} Click Retry upload to finish.`
           : detail,
       );
     } finally {
@@ -273,29 +275,42 @@ export default function AddPlaceDialog({
 
   return (
     <div
-      className="dialog-backdrop"
+      className="fixed inset-0 z-40 grid place-items-center bg-[var(--backdrop)] p-4"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <section className="place-dialog" role="dialog" aria-modal="true" aria-labelledby="add-place-title">
-        <header>
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-place-title"
+        className="w-[min(500px,100%)] max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)] text-[var(--text)] shadow-[var(--shadow-lg)]"
+      >
+        <header className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5">
           <div>
-            <h2 id="add-place-title">Add Place</h2>
-            <p>
+            <h2
+              id="add-place-title"
+              className="font-[family-name:var(--font-display)] text-[1.5rem] font-semibold leading-tight tracking-[-0.02em]"
+            >
+              Add place
+            </h2>
+            <p className="mt-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
               {selection?.province
                 ? `${selection.province}, ${selection.country}`
-                : 'Enter coordinates to match via PostGIS'}
+                : 'Enter coordinates to match region boundaries via PostGIS.'}
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close">
-            x
-          </button>
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close dialog">
+            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+            </svg>
+          </Button>
         </header>
-        <form onSubmit={submit}>
-          <label>
+
+        <form onSubmit={submit} className="grid gap-4 px-6 py-5">
+          <FieldLabel>
             Name
-            <input
+            <Input
               value={values.name}
               onChange={(event) => update('name', event.target.value)}
               maxLength={300}
@@ -303,45 +318,52 @@ export default function AddPlaceDialog({
               required
               autoFocus
             />
-          </label>
-          <div className="form-grid">
-            <label>
+          </FieldLabel>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FieldLabel>
               Longitude
-              <input
+              <Input
                 value={values.longitude}
                 onChange={(event) => update('longitude', event.target.value)}
                 onBlur={() => void matchCoordinates()}
                 inputMode="decimal"
                 placeholder="103.8636"
+                className="tabular-nums"
                 disabled={Boolean(createdPlaceId)}
                 required
               />
-            </label>
-            <label>
+            </FieldLabel>
+            <FieldLabel>
               Latitude
-              <input
+              <Input
                 value={values.latitude}
                 onChange={(event) => update('latitude', event.target.value)}
                 onBlur={() => void matchCoordinates()}
                 inputMode="decimal"
                 placeholder="1.2816"
+                className="tabular-nums"
                 disabled={Boolean(createdPlaceId)}
                 required
               />
-            </label>
+            </FieldLabel>
           </div>
-          <button
-            className="match-location"
-            type="button"
-            onClick={() => void matchCoordinates()}
-            disabled={matching || Boolean(createdPlaceId)}
-          >
-            {matching ? 'Matching...' : 'Match coordinates'}
-          </button>
-          <div className="form-grid">
-            <label>
+
+          <div className="flex">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void matchCoordinates()}
+              disabled={matching || Boolean(createdPlaceId)}
+            >
+              {matching ? 'Matching...' : 'Match coordinates'}
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FieldLabel>
               Country
-              <select
+              <Select
                 value={selection?.countryIso || ''}
                 onChange={(event) => void chooseCountry(event.target.value)}
                 disabled={Boolean(createdPlaceId)}
@@ -355,11 +377,11 @@ export default function AddPlaceDialog({
                     {String(country.properties?.name)}
                   </option>
                 ))}
-              </select>
-            </label>
-            <label>
+              </Select>
+            </FieldLabel>
+            <FieldLabel>
               Province
-              <select
+              <Select
                 value={selection?.provinceCode || ''}
                 onChange={(event) => chooseProvince(event.target.value)}
                 disabled={!selection?.countryIso || provinces.length === 0 || Boolean(createdPlaceId)}
@@ -373,13 +395,14 @@ export default function AddPlaceDialog({
                     {String(province.properties?.name)}
                   </option>
                 ))}
-              </select>
-            </label>
+              </Select>
+            </FieldLabel>
           </div>
-          <div className="form-grid">
-            <label>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FieldLabel>
               Status
-              <select
+              <Select
                 value={values.status}
                 onChange={(event) => update('status', event.target.value as PlaceStatus)}
                 disabled={Boolean(createdPlaceId)}
@@ -389,67 +412,72 @@ export default function AddPlaceDialog({
                     {option.label}
                   </option>
                 ))}
-              </select>
-            </label>
-            <label>
+              </Select>
+            </FieldLabel>
+            <FieldLabel>
               Visit date
-              <input
+              <Input
                 type="date"
                 value={values.visitDate}
                 onChange={(event) => update('visitDate', event.target.value)}
+                className="tabular-nums"
                 disabled={values.status === 'wishlist' || Boolean(createdPlaceId)}
               />
-            </label>
+            </FieldLabel>
           </div>
-          <label>
-            Cover image (max 10 MB)
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              onChange={(event) => {
-                coverUploadedRef.current = false;
-                setCoverFile(event.target.files?.[0] || null);
-              }}
-            />
-          </label>
-          <label>
-            Gallery images (max 10 MB each)
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              multiple
-              onChange={(event) => {
-                uploadedAlbumIndexesRef.current.clear();
-                setAlbumFiles(Array.from(event.target.files || []));
-              }}
-            />
-          </label>
-          <label>
+
+          <div className="grid gap-3 border-t border-[var(--border)] pt-4">
+            <FieldLabel>
+              Cover image (max 10 MB)
+              <Input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="h-auto py-1.5"
+                onChange={(event) => {
+                  coverUploadedRef.current = false;
+                  setCoverFile(event.target.files?.[0] || null);
+                }}
+              />
+            </FieldLabel>
+            <FieldLabel>
+              Gallery images (max 10 MB each)
+              <Input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                multiple
+                className="h-auto py-1.5"
+                onChange={(event) => {
+                  uploadedAlbumIndexesRef.current.clear();
+                  setAlbumFiles(Array.from(event.target.files || []));
+                }}
+              />
+            </FieldLabel>
+          </div>
+
+          <FieldLabel>
             Description
-            <textarea
+            <Textarea
               value={values.description}
               onChange={(event) => update('description', event.target.value)}
               maxLength={5000}
               disabled={Boolean(createdPlaceId)}
               rows={3}
             />
-          </label>
+          </FieldLabel>
+
           {error && (
-            <p className="form-error" role="alert">
+            <p role="alert" className="text-[length:var(--text-sm)] text-[var(--danger)]">
               {error}
             </p>
           )}
-          <footer>
-            <button type="button" className="secondary" onClick={onClose}>
+
+          <footer className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-4">
+            <Button variant="ghost" onClick={onClose}>
               Cancel
-            </button>
-            <button type="submit" disabled={submitting}>
-              {submitting
-                ? 'Saving...'
-                : createdPlaceId
-                  ? 'Retry Upload'
-                  : 'Save Place'}
-            </button>
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : createdPlaceId ? 'Retry upload' : 'Save place'}
+            </Button>
           </footer>
         </form>
       </section>

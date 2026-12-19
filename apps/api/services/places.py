@@ -3,9 +3,10 @@ from datetime import date
 from uuid import UUID
 
 from fastapi import HTTPException
+from geoalchemy2 import Geography
 from geoalchemy2.shape import from_shape, to_shape
 from shapely.geometry import Point
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -17,6 +18,7 @@ from models.province import Province
 from models.visit import Visit
 from schemas.place import (
     AlbumResponse,
+    NearbyPlaceSummary,
     PlaceCreate,
     PlaceResponse,
     PlaceSummary,
@@ -247,6 +249,58 @@ async def list_places(
         for row in rows
     ]
     return items, total
+
+
+async def find_nearby_places(
+    db: AsyncSession,
+    longitude: float,
+    latitude: float,
+    radius_km: float = 50.0,
+    limit: int = 20,
+) -> list[NearbyPlaceSummary]:
+    point = func.ST_SetSRID(func.ST_MakePoint(longitude, latitude), 4326)
+    place_geog = cast(Place.location, Geography)
+    point_geog = cast(point, Geography)
+    distance_km = (func.ST_Distance(place_geog, point_geog) / 1000.0).label("distance_km")
+
+    stmt = (
+        select(
+            Place.id,
+            Place.name,
+            func.ST_X(Place.location).label("longitude"),
+            func.ST_Y(Place.location).label("latitude"),
+            Place.status,
+            Place.cover_image,
+            Country.name.label("country"),
+            Country.iso_code.label("country_iso"),
+            Province.name.label("province"),
+            Province.code.label("province_code"),
+            distance_km,
+        )
+        .select_from(Place)
+        .join(Place.province)
+        .join(Province.country)
+        .where(func.ST_DWithin(place_geog, point_geog, radius_km * 1000.0))
+        .order_by(distance_km.asc(), Place.name.asc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).all()
+    return [
+        NearbyPlaceSummary(
+            id=row.id,
+            name=row.name,
+            longitude=float(row.longitude),
+            latitude=float(row.latitude),
+            status=row.status,
+            country=row.country,
+            country_iso=row.country_iso,
+            province=row.province,
+            province_code=row.province_code,
+            cover_image=row.cover_image,
+            distance_km=round(float(row.distance_km), 3),
+        )
+        for row in rows
+    ]
 
 
 async def get_place(db: AsyncSession, place_id: UUID) -> PlaceResponse:
