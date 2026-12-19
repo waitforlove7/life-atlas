@@ -90,6 +90,16 @@ export interface SelectedProvince {
   provinceCode: string;
 }
 
+export interface MapCoords {
+  longitude: number;
+  latitude: number;
+}
+
+export interface MapContextMenuEvent extends MapCoords {
+  x: number;
+  y: number;
+}
+
 export interface Summary {
   countries_visited: number;
   provinces_visited: number;

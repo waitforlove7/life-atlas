@@ -11,6 +11,7 @@ import {
   getStatusColor,
   type BasemapMode,
   type CountryStat,
+  type MapContextMenuEvent,
   type MapTheme,
   type Place,
   type PlaceStatus,
@@ -21,6 +22,7 @@ import {
 
 interface UseAtlasMapOptions {
   onSelectPlace: (place: Place) => void;
+  onMapContextMenu?: (event: MapContextMenuEvent | null) => void;
   onError: (message: string | null) => void;
   theme: MapTheme;
   basemapMode: BasemapMode;
@@ -184,6 +186,7 @@ const GRATICULE_DATA = buildGraticule();
  */
 export function useAtlasMap({
   onSelectPlace,
+  onMapContextMenu,
   onError,
   theme,
   basemapMode,
@@ -216,6 +219,7 @@ export function useAtlasMap({
   const selectedCountryIsoRef = useRef('');
   const selectedCountryNameRef = useRef('');
   const onSelectPlaceRef = useRef(onSelectPlace);
+  const onMapContextMenuRef = useRef(onMapContextMenu);
   const onErrorRef = useRef(onError);
 
   const [level, setLevel] = useState<ViewLevel>('country');
@@ -255,6 +259,10 @@ export function useAtlasMap({
   useEffect(() => {
     onSelectPlaceRef.current = onSelectPlace;
   }, [onSelectPlace]);
+
+  useEffect(() => {
+    onMapContextMenuRef.current = onMapContextMenu;
+  }, [onMapContextMenu]);
 
   useEffect(() => {
     onErrorRef.current = onError;
@@ -504,6 +512,13 @@ export function useAtlasMap({
     let disposed = false;
     const abortController = new AbortController();
     const admin1Cache = admin1CacheRef.current;
+    let rightDownPoint: { x: number; y: number } | null = null;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (event.button === 2) {
+        rightDownPoint = { x: event.clientX, y: event.clientY };
+      }
+    };
+    container.addEventListener('mousedown', handlePointerDown);
 
     async function initialize() {
       await fetchAtlasData(abortController.signal);
@@ -911,6 +926,35 @@ export function useAtlasMap({
           },
         );
 
+        instance.on('contextmenu', (event: maplibregl.MapMouseEvent) => {
+          event.preventDefault();
+          const down = rightDownPoint;
+          rightDownPoint = null;
+          if (down) {
+            const dx = event.originalEvent.clientX - down.x;
+            const dy = event.originalEvent.clientY - down.y;
+            if (Math.hypot(dx, dy) > 5) {
+              return;
+            }
+          }
+          const wrapped = event.lngLat.wrap();
+          const longitude = Number(wrapped.lng.toFixed(6));
+          const latitude = Number(Math.max(-90, Math.min(90, wrapped.lat)).toFixed(6));
+          const rect = container.getBoundingClientRect();
+          onMapContextMenuRef.current?.({
+            x: rect.left + event.point.x,
+            y: rect.top + event.point.y,
+            longitude,
+            latitude,
+          });
+        });
+
+        const dismissContextMenu = () => {
+          onMapContextMenuRef.current?.(null);
+        };
+        instance.on('movestart', dismissContextMenu);
+        instance.on('click', dismissContextMenu);
+
         applyVisualState(instance);
         setLoading(false);
       });
@@ -921,6 +965,7 @@ export function useAtlasMap({
       disposed = true;
       loadedRef.current = false;
       abortController.abort();
+      container.removeEventListener('mousedown', handlePointerDown);
       popupRef.current?.remove();
       popupRef.current = null;
       map.current?.remove();

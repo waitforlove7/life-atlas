@@ -12,6 +12,7 @@ import {
   sendJson,
   uploadPlaceImage,
   type GeoLookupResult,
+  type MapCoords,
   type PlaceDetail,
   type PlaceStatus,
   type SelectedProvince,
@@ -36,24 +37,28 @@ interface BoundaryCollection {
 
 export default function AddPlaceDialog({
   initialSelection,
+  initialCoords = null,
   onClose,
   onSaved,
 }: {
   initialSelection: SelectedProvince | null;
+  initialCoords?: MapCoords | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [values, setValues] = useState<FormValues>({
     name: '',
-    longitude: '',
-    latitude: '',
+    longitude: initialCoords ? String(initialCoords.longitude) : '',
+    latitude: initialCoords ? String(initialCoords.latitude) : '',
     status: 'visited',
     visitDate: '',
     description: '',
   });
   const [countries, setCountries] = useState<BoundaryFeature[]>([]);
   const [provinces, setProvinces] = useState<BoundaryFeature[]>([]);
-  const [selection, setSelection] = useState<SelectedProvince | null>(initialSelection);
+  const [selection, setSelection] = useState<SelectedProvince | null>(
+    initialCoords ? null : initialSelection,
+  );
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [albumFiles, setAlbumFiles] = useState<File[]>([]);
   const [matching, setMatching] = useState(false);
@@ -64,13 +69,15 @@ export default function AddPlaceDialog({
   const [createdPlaceId, setCreatedPlaceId] = useState<string | null>(null);
   const coverUploadedRef = useRef(false);
   const uploadedAlbumIndexesRef = useRef<Set<number>>(new Set());
+  const lookupSeqRef = useRef(0);
 
   const update = <K extends keyof FormValues>(key: K, value: FormValues[K]) =>
     setValues((current) => ({ ...current, [key]: value }));
 
-  const loadProvinces = useCallback(async (iso: string) => {
+  const loadProvinces = useCallback(async (iso: string, signal?: AbortSignal) => {
     try {
-      const data = await getJson<BoundaryCollection>(`/data/admin1/${iso}.geojson`);
+      const data = await getJson<BoundaryCollection>(`/data/admin1/${iso}.geojson`, signal);
+      if (signal?.aborted) return [];
       const byCode = new Map<string, BoundaryFeature>();
       for (const feature of data.features) {
         const code = String(feature.properties?.code || '');
@@ -85,11 +92,68 @@ export default function AddPlaceDialog({
       );
       setProvinces(sorted);
       return sorted;
-    } catch {
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'AbortError') return [];
       setProvinces([]);
       throw new Error('This country has no first-level boundary data.');
     }
   }, []);
+
+  const lookupCoordinates = useCallback(
+    async (longitude: number, latitude: number, signal?: AbortSignal) => {
+      if (
+        !Number.isFinite(longitude) ||
+        longitude < -180 ||
+        longitude > 180 ||
+        !Number.isFinite(latitude) ||
+        latitude < -90 ||
+        latitude > 90
+      ) {
+        return;
+      }
+      const seq = ++lookupSeqRef.current;
+      setMatching(true);
+      setError(null);
+      try {
+        const matched = await getJson<GeoLookupResult>(
+          `${API_URL}/geo/lookup?lng=${encodeURIComponent(longitude)}&lat=${encodeURIComponent(latitude)}`,
+          signal,
+        );
+        if (signal?.aborted || seq !== lookupSeqRef.current) return;
+        await loadProvinces(matched.country_iso, signal).catch(() => undefined);
+        if (signal?.aborted || seq !== lookupSeqRef.current) return;
+        if (matched.province_code && matched.province_name) {
+          setSelection({
+            country: matched.country_name,
+            countryIso: matched.country_iso,
+            province: matched.province_name,
+            provinceCode: matched.province_code,
+          });
+        } else {
+          setSelection({
+            country: matched.country_name,
+            countryIso: matched.country_iso,
+            province: '',
+            provinceCode: '',
+          });
+          setError('Country matched via PostGIS, but no province matched. Choose a province manually.');
+        }
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        if (seq !== lookupSeqRef.current) return;
+        setError(
+          cause instanceof Error
+            ? `${cause.message}. Choose a location manually.`
+            : 'Unable to match these coordinates. Choose a location manually.',
+        );
+      } finally {
+        if (!signal?.aborted && seq === lookupSeqRef.current) {
+          setMatching(false);
+        }
+      }
+    },
+    [loadProvinces],
+  );
 
   const handleDismiss = useCallback(() => {
     if (createdPlaceId) {
@@ -114,6 +178,7 @@ export default function AddPlaceDialog({
     const controller = new AbortController();
     void getJson<BoundaryCollection>('/data/countries.geojson', controller.signal)
       .then(async (data) => {
+        if (controller.signal.aborted) return;
         setCountries(
           [...data.features].sort((a, b) =>
             String(a.properties?.name || '').localeCompare(String(b.properties?.name || ''), undefined, {
@@ -121,8 +186,10 @@ export default function AddPlaceDialog({
             }),
           ),
         );
-        if (initialSelection?.countryIso) {
-          await loadProvinces(initialSelection.countryIso).catch(() => undefined);
+        if (initialCoords) {
+          await lookupCoordinates(initialCoords.longitude, initialCoords.latitude, controller.signal);
+        } else if (initialSelection?.countryIso) {
+          await loadProvinces(initialSelection.countryIso, controller.signal).catch(() => undefined);
         }
       })
       .catch((cause) => {
@@ -130,7 +197,7 @@ export default function AddPlaceDialog({
         setError('Boundary data could not be loaded.');
       });
     return () => controller.abort();
-  }, [initialSelection, loadProvinces]);
+  }, [initialCoords, initialSelection, loadProvinces, lookupCoordinates]);
 
   async function matchCoordinates() {
     if (!values.longitude.trim() || !values.latitude.trim()) {
@@ -138,48 +205,7 @@ export default function AddPlaceDialog({
     }
     const longitude = Number(values.longitude);
     const latitude = Number(values.latitude);
-    if (
-      !Number.isFinite(longitude) ||
-      longitude < -180 ||
-      longitude > 180 ||
-      !Number.isFinite(latitude) ||
-      latitude < -90 ||
-      latitude > 90
-    ) {
-      return;
-    }
-    setMatching(true);
-    setError(null);
-    try {
-      const matched = await getJson<GeoLookupResult>(
-        `${API_URL}/geo/lookup?lng=${encodeURIComponent(longitude)}&lat=${encodeURIComponent(latitude)}`,
-      );
-      await loadProvinces(matched.country_iso).catch(() => undefined);
-      if (matched.province_code && matched.province_name) {
-        setSelection({
-          country: matched.country_name,
-          countryIso: matched.country_iso,
-          province: matched.province_name,
-          provinceCode: matched.province_code,
-        });
-      } else {
-        setSelection({
-          country: matched.country_name,
-          countryIso: matched.country_iso,
-          province: '',
-          provinceCode: '',
-        });
-        setError('Country matched via PostGIS, but no province matched. Choose a province manually.');
-      }
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? `${cause.message}. Choose a location manually.`
-          : 'Unable to match these coordinates. Choose a location manually.',
-      );
-    } finally {
-      setMatching(false);
-    }
+    await lookupCoordinates(longitude, latitude);
   }
 
   async function chooseCountry(countryIso: string) {
@@ -312,9 +338,11 @@ export default function AddPlaceDialog({
               Add place
             </h2>
             <p className="mt-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
-              {selection?.province
-                ? `${selection.province}, ${selection.country}`
-                : 'Enter coordinates to match region boundaries via PostGIS.'}
+              {matching
+                ? 'Matching coordinates via PostGIS...'
+                : selection?.province
+                  ? `${selection.province}, ${selection.country}`
+                  : 'Enter coordinates to match region boundaries via PostGIS.'}
             </p>
           </div>
           <Button variant="ghost" size="icon" onClick={handleDismiss} aria-label="Close dialog">

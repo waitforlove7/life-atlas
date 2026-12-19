@@ -20,6 +20,8 @@ import {
   getJson,
   getStatusColor,
   type BasemapMode,
+  type MapContextMenuEvent,
+  type MapCoords,
   type MapTheme,
   type Place,
   type PlaceStatus,
@@ -27,6 +29,15 @@ import {
   type Summary,
   type TimelinePoint,
 } from '@/lib/atlas';
+
+interface PositionedContextMenu extends MapContextMenuEvent {
+  menuLeft: number;
+  menuTop: number;
+}
+
+const CONTEXT_MENU_WIDTH = 228;
+const CONTEXT_MENU_HEIGHT = 96;
+const CONTEXT_MENU_MARGIN = 12;
 
 function subscribeStorage(onStoreChange: () => void): () => void {
   window.addEventListener('storage', onStoreChange);
@@ -85,6 +96,8 @@ export default function Home() {
 
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [addingPlace, setAddingPlace] = useState(false);
+  const [addPlaceCoords, setAddPlaceCoords] = useState<MapCoords | null>(null);
+  const [contextMenu, setContextMenu] = useState<PositionedContextMenu | null>(null);
   const [showAssistant, setShowAssistant] = useState(false);
   const [showFilterBar, setShowFilterBar] = useState(false);
 
@@ -106,6 +119,7 @@ export default function Home() {
 
   const handleSelectPlace = useCallback(
     (place: Place) => {
+      setContextMenu(null);
       setShowStats(false);
       setShowAssistant(false);
       setError(null);
@@ -113,6 +127,39 @@ export default function Home() {
     },
     [setShowStats],
   );
+
+  const handleMapContextMenu = useCallback((event: MapContextMenuEvent | null) => {
+    if (!event) {
+      setContextMenu(null);
+      return;
+    }
+    const maxLeft = Math.max(CONTEXT_MENU_MARGIN, window.innerWidth - CONTEXT_MENU_WIDTH - CONTEXT_MENU_MARGIN);
+    const maxTop = Math.max(CONTEXT_MENU_MARGIN, window.innerHeight - CONTEXT_MENU_HEIGHT - CONTEXT_MENU_MARGIN);
+    const menuLeft = Math.min(Math.max(CONTEXT_MENU_MARGIN, event.x + 10), maxLeft);
+    const menuTop = Math.min(Math.max(CONTEXT_MENU_MARGIN, event.y + 10), maxTop);
+    setContextMenu({ ...event, menuLeft, menuTop });
+  }, []);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setContextMenu(null);
+      }
+    };
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-atlas-context-menu="true"]')) return;
+      setContextMenu(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [contextMenu]);
 
   const handleError = useCallback((message: string | null) => setError(message), []);
 
@@ -139,6 +186,7 @@ export default function Home() {
     resetStreetsError,
   } = useAtlasMap({
     onSelectPlace: handleSelectPlace,
+    onMapContextMenu: handleMapContextMenu,
     onError: handleError,
     theme,
     basemapMode,
@@ -176,6 +224,7 @@ export default function Home() {
 
   const toggleStats = useCallback(() => {
     const next = !showStats;
+    setContextMenu(null);
     if (next) {
       setSelectedPlace(null);
       setShowAssistant(false);
@@ -185,12 +234,19 @@ export default function Home() {
 
   const toggleAssistant = useCallback(() => {
     const next = !showAssistant;
+    setContextMenu(null);
     if (next) {
       setSelectedPlace(null);
       setShowStats(false);
     }
     setShowAssistant(next);
   }, [showAssistant, setShowStats]);
+
+  const openAddPlace = useCallback((coords: MapCoords | null = null) => {
+    setContextMenu(null);
+    setAddPlaceCoords(coords);
+    setAddingPlace(true);
+  }, []);
 
   useEffect(() => {
     if (!showStats) return;
@@ -305,7 +361,7 @@ export default function Home() {
                   Assistant
                 </Button>
               </div>
-              <Button size="sm" onClick={() => setAddingPlace(true)}>
+              <Button size="sm" onClick={() => openAddPlace(null)}>
                 Add place
               </Button>
             </div>
@@ -538,13 +594,64 @@ export default function Home() {
         onMutated={() => syncAll()}
       />
 
+      {/* Right-click map context menu */}
+      {contextMenu && (
+        <>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none fixed z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--surface-solid)] bg-[var(--accent)] shadow-[var(--shadow)]"
+            style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          />
+          <div
+            role="menu"
+            aria-label="Map location actions"
+            data-atlas-context-menu="true"
+            onContextMenu={(event) => event.preventDefault()}
+            className="fixed z-30 w-[228px] rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-1.5 text-[var(--text)] shadow-[var(--shadow-lg)]"
+            style={{ left: `${contextMenu.menuLeft}px`, top: `${contextMenu.menuTop}px` }}
+          >
+            <div className="px-2.5 py-1.5 text-[length:var(--text-sm)] tabular-nums text-[var(--text-muted)]">
+              {contextMenu.latitude.toFixed(4)}, {contextMenu.longitude.toFixed(4)}
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() =>
+                openAddPlace({
+                  longitude: contextMenu.longitude,
+                  latitude: contextMenu.latitude,
+                })
+              }
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[length:var(--text-sm)] font-medium text-[var(--text)] cursor-pointer transition-colors duration-[150ms] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+              >
+                <path d="M8 3v10M3 8h10" strokeLinecap="round" />
+              </svg>
+              Add place here
+            </button>
+          </div>
+        </>
+      )}
+
       {/* Add place modal */}
       {addingPlace && (
         <AddPlaceDialog
           initialSelection={selectedProvince}
-          onClose={() => setAddingPlace(false)}
+          initialCoords={addPlaceCoords}
+          onClose={() => {
+            setAddingPlace(false);
+            setAddPlaceCoords(null);
+          }}
           onSaved={() => {
             setAddingPlace(false);
+            setAddPlaceCoords(null);
             void syncAll();
           }}
         />
