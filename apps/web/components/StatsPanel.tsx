@@ -1,7 +1,6 @@
 'use client';
 
 import { Button } from '@/components/ui/button';
-import { Drawer } from '@/components/ui/drawer';
 import {
   PLACE_STATUS_LABELS,
   getStatusColor,
@@ -36,13 +35,19 @@ export default function StatsPanel({
   const chartWidth = Math.max(timeline.length * 44, 160);
 
   return (
-    <Drawer open={open} onClose={onClose} ariaLabel="Atlas statistics" size="lg" backdrop="mobile">
-      <header className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5">
+    <section
+      role="dialog"
+      aria-label="Atlas statistics"
+      aria-hidden={!open}
+      inert={!open}
+      className="flex flex-col max-h-[min(74vh,calc(100dvh-196px))] md:max-h-[min(74vh,calc(100dvh-156px))]"
+    >
+      <header className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border)] px-5 py-3.5">
         <div>
-          <h2 className="font-[family-name:var(--font-display)] text-[1.5rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)]">
+          <h2 className="font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)]">
             Statistics
           </h2>
-          <p className="mt-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+          <p className="mt-0.5 text-[length:var(--text-sm)] text-[var(--text-muted)]">
             Coverage and visit history across your personal atlas.
           </p>
         </div>
@@ -53,7 +58,7 @@ export default function StatsPanel({
         </Button>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-6 py-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         {loading && !summary ? (
           <p className="text-[length:var(--text-body)] text-[var(--text-muted)]">Loading statistics...</p>
         ) : summary ? (
@@ -203,6 +208,6 @@ export default function StatsPanel({
           </p>
         )}
       </div>
-    </Drawer>
+    </section>
   );
 }

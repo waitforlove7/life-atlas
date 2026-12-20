@@ -32,6 +32,7 @@ interface UseAtlasMapOptions {
   searchQuery: string;
   highlightedPlaceIds: string[];
   highlightNonce?: number;
+  leftPanelOpen?: boolean;
 }
 
 function buildGraticule(): GeoJSON.FeatureCollection<GeoJSON.LineString> {
@@ -202,6 +203,7 @@ export function useAtlasMap({
   searchQuery,
   highlightedPlaceIds,
   highlightNonce = 0,
+  leftPanelOpen = false,
 }: UseAtlasMapOptions) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -213,6 +215,7 @@ export function useAtlasMap({
   const filterStatusesRef = useRef<PlaceStatus[]>(filterStatuses);
   const searchQueryRef = useRef<string>(searchQuery);
   const highlightedIdsRef = useRef<string[]>(highlightedPlaceIds);
+  const leftPanelOpenRef = useRef<boolean>(leftPanelOpen);
   const lastHighlightKeyRef = useRef<string>('');
   const streetsFailedRef = useRef<Record<MapTheme, boolean>>({ light: false, dark: false });
 
@@ -268,6 +271,10 @@ export function useAtlasMap({
   useEffect(() => {
     highlightedIdsRef.current = highlightedPlaceIds;
   }, [highlightedPlaceIds]);
+
+  useEffect(() => {
+    leftPanelOpenRef.current = leftPanelOpen;
+  }, [leftPanelOpen]);
 
   useEffect(() => {
     onSelectPlaceRef.current = onSelectPlace;
@@ -576,15 +583,36 @@ export function useAtlasMap({
     setStreetsFailedMap({ light: false, dark: false });
   }, []);
 
-  const focusPlace = useCallback((place: Place) => {
-    const instance = map.current;
-    if (!instance || !loadedRef.current) return;
-    instance.flyTo({
-      center: [place.longitude, place.latitude],
-      zoom: Math.max(instance.getZoom(), 6),
-      duration: 650,
-    });
-  }, []);
+  const getCameraPadding = useCallback(
+    (top: number, bottom: number, left: number, right: number) => {
+      const containerWidth = mapContainer.current?.clientWidth ?? 0;
+      const extraLeft =
+        leftPanelOpenRef.current && containerWidth >= 960
+          ? Math.min(672, Math.floor(containerWidth * 0.54))
+          : 0;
+      return {
+        top,
+        bottom,
+        left: Math.max(left, extraLeft),
+        right,
+      };
+    },
+    [],
+  );
+
+  const focusPlace = useCallback(
+    (place: Place) => {
+      const instance = map.current;
+      if (!instance || !loadedRef.current) return;
+      instance.flyTo({
+        center: [place.longitude, place.latitude],
+        zoom: Math.max(instance.getZoom(), 6),
+        duration: 650,
+        padding: getCameraPadding(64, 64, 48, 48),
+      });
+    },
+    [getCameraPadding],
+  );
 
   useEffect(() => {
     const container = mapContainer.current;
@@ -650,7 +678,11 @@ export function useAtlasMap({
         selectedCountryNameRef.current = '';
         setVisibility(['provinces-fill', 'provinces-outline'], false);
         setVisibility(['countries-fill', 'countries-outline'], true);
-        instance.flyTo({ center: [16, 20], zoom: 1.55 });
+        instance.flyTo({
+          center: [16, 20],
+          zoom: 1.55,
+          padding: { top: 0, bottom: 0, left: 0, right: 0 },
+        });
         setLevel('country');
         setCountryName('');
         setCountryIso('');
@@ -1158,6 +1190,7 @@ export function useAtlasMap({
           center: [matched[0].longitude, matched[0].latitude],
           zoom: 6,
           duration: 700,
+          padding: getCameraPadding(64, 64, 48, 48),
         });
         return;
       }
@@ -1165,7 +1198,7 @@ export function useAtlasMap({
       const bounds = boundsForCoords(matched.map((place) => [place.longitude, place.latitude]));
       if (!bounds.isEmpty()) {
         instance.fitBounds(bounds, {
-          padding: { top: 96, bottom: 96, left: 72, right: 72 },
+          padding: getCameraPadding(96, 96, 72, 72),
           maxZoom: 8,
           duration: 700,
         });
@@ -1177,7 +1210,7 @@ export function useAtlasMap({
       cancelled = true;
       controller.abort();
     };
-  }, [highlightedPlaceIds, highlightNonce, syncPlaceSources, applyVisualState]);
+  }, [highlightedPlaceIds, highlightNonce, syncPlaceSources, applyVisualState, getCameraPadding]);
 
   return {
     mapContainer,

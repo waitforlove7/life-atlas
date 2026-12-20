@@ -241,6 +241,31 @@ test.describe.serial('Life Atlas end-to-end workflows', () => {
 
     await filterBar.getByRole('button', { name: 'Clear' }).click();
     await expect(filterBar.getByLabel('Search places')).toHaveValue('');
+
+    // Opening Stats switches inside the same unified top-left card without overlapping MapLegend.
+    const panel = page.locator('[data-atlas-panel="true"]');
+    const legend = page.getByLabel('Map key and appearance');
+    await page.getByRole('button', { name: 'Stats' }).first().click();
+    const statsDialog = page.getByRole('dialog', { name: 'Atlas statistics' });
+    await expect(statsDialog).toBeVisible();
+    await page.waitForTimeout(320);
+
+    const panelBox = await panel.boundingBox();
+    const legendBox = await legend.boundingBox();
+    expect(panelBox).toBeTruthy();
+    expect(legendBox).toBeTruthy();
+    expect(panelBox!.x).toBeLessThanOrEqual(20);
+    expect(panelBox!.y).toBeLessThanOrEqual(20);
+    expect(panelBox!.width).toBeGreaterThanOrEqual(630);
+    expect(panelBox!.y + panelBox!.height).toBeLessThan(legendBox!.y);
+
+    // Pressing Escape smoothly collapses the dropdown back to a compact top-left bar.
+    await page.keyboard.press('Escape');
+    await expect(statsDialog).toBeHidden();
+    await page.waitForTimeout(320);
+    const collapsedBox = await panel.boundingBox();
+    expect(collapsedBox).toBeTruthy();
+    expect(collapsedBox!.width).toBeLessThan(600);
   });
 
   test('streams AI SSE response with tool progress and saves HITL proposal card to backend', async ({
@@ -376,7 +401,8 @@ test.describe.serial('Life Atlas end-to-end workflows', () => {
     await assistantDrawer.getByLabel('Message assistant').fill('Focus test spot');
     await assistantDrawer.getByRole('button', { name: 'Send' }).click();
 
-    // Clicking "Show on map (1)" flies to zoom 6, which triggers a PostGIS bbox viewport query on moveend.
+    // Clicking "Show on map (1)" keeps Assistant open on desktop and pads the camera left so
+    // the highlighted pin centers in the visible right half of the map (x ≈ 952, y = 400).
     const bboxResp = page.waitForResponse(
       (resp) =>
         resp.url().includes('/places?') &&
@@ -384,15 +410,17 @@ test.describe.serial('Life Atlas end-to-end workflows', () => {
         resp.status() === 200,
     );
     await assistantDrawer.getByRole('button', { name: 'Show on map (1)' }).click();
-    await assistantDrawer.getByRole('button', { name: 'Close assistant' }).click();
     await bboxResp;
 
-    // Give SwiftShader one short paint tick after moveend so the highlighted pin is centered at (640, 400).
+    await expect(assistantDrawer).toBeVisible();
     await page.waitForTimeout(300);
-    await page.locator('#map').click({ position: { x: 640, y: 400 } });
+
+    // Click the highlighted pin in the visible right half -> smoothly switches top-left card to Place details.
+    await page.locator('#map').click({ position: { x: 952, y: 400 } });
 
     const detailDrawer = page.getByRole('dialog', { name: 'Place details' });
     await expect(detailDrawer).toBeVisible();
+    await expect(assistantDrawer).toBeHidden();
     await expect(detailDrawer.getByRole('heading', { name: spot.name })).toBeVisible();
 
     // Move coordinates to Tokyo (near E2E Tokyo Tower) and save -> PostGIS re-matches region.

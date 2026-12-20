@@ -292,8 +292,12 @@ export default function PlaceDetailPanel({
 
   if (loading && !place) {
     return (
-      <div className="flex h-full flex-col">
-        <header className="flex items-center justify-between border-b border-[var(--border)] px-6 py-5">
+      <section
+        role="dialog"
+        aria-label="Place details"
+        className="flex flex-col max-h-[min(74vh,calc(100dvh-196px))] md:max-h-[min(74vh,calc(100dvh-156px))]"
+      >
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
           <span className="text-[length:var(--text-body)] text-[var(--text-muted)]">
             Loading place details...
           </span>
@@ -303,13 +307,17 @@ export default function PlaceDetailPanel({
             </svg>
           </Button>
         </header>
-      </div>
+      </section>
     );
   }
 
   if (!place || !values) {
     return (
-      <div className="flex h-full flex-col p-6 gap-4">
+      <section
+        role="dialog"
+        aria-label="Place details"
+        className="flex flex-col gap-4 p-5 max-h-[min(74vh,calc(100dvh-196px))] md:max-h-[min(74vh,calc(100dvh-156px))]"
+      >
         <div className="flex items-center justify-between">
           <p role="alert" className="text-[length:var(--text-body)] text-[var(--danger)]">
             {error || 'Place details unavailable.'}
@@ -320,7 +328,7 @@ export default function PlaceDetailPanel({
             </svg>
           </Button>
         </div>
-      </div>
+      </section>
     );
   }
 
@@ -328,13 +336,17 @@ export default function PlaceDetailPanel({
   const statusColor = getStatusColor(place.status, theme);
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5">
+    <section
+      role="dialog"
+      aria-label="Place details"
+      className="flex flex-col max-h-[min(74vh,calc(100dvh-196px))] md:max-h-[min(74vh,calc(100dvh-156px))]"
+    >
+      <header className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border)] px-5 py-3.5">
         <div className="min-w-0">
-          <h2 className="font-[family-name:var(--font-display)] text-[1.5rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)] break-words">
+          <h2 className="font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)] break-words">
             {place.name}
           </h2>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
             <span>
               {place.province}, {place.country}
             </span>
@@ -355,7 +367,7 @@ export default function PlaceDetailPanel({
         </Button>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-5">
         {coverSrc && (
           <div className="relative h-48 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]">
             <Image src={coverSrc} alt={`${place.name} cover`} fill unoptimized sizes="460px" className="object-cover" />
@@ -646,6 +658,6 @@ export default function PlaceDetailPanel({
           </section>
         )}
       </div>
-    </div>
+    </section>
   );
 }
