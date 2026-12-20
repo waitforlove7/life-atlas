@@ -130,7 +130,10 @@ async def ensure_province(
 async def _load_place_detail_or_404(db: AsyncSession, place_id: UUID) -> Place:
     place = (
         await db.execute(
-            select(Place).where(Place.id == place_id).options(*_with_detail_relations())
+            select(Place)
+            .where(Place.id == place_id)
+            .options(*_with_detail_relations())
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if place is None:
@@ -180,15 +183,19 @@ async def create_place(db: AsyncSession, payload: PlaceCreate) -> PlaceResponse:
 async def list_places(
     db: AsyncSession,
     *,
-    status: PlaceStatus | None = None,
+    status: PlaceStatus | list[PlaceStatus] | None = None,
     country: str | None = None,
     bbox: str | None = None,
     q: str | None = None,
+    ids: list[UUID] | None = None,
     limit: int = 500,
     offset: int = 0,
 ) -> tuple[list[PlaceSummary], int]:
     filters = []
-    if status is not None:
+    if isinstance(status, list):
+        if status:
+            filters.append(Place.status.in_(status))
+    elif status is not None:
         filters.append(Place.status == status)
     if country:
         filters.append(Country.iso_code == country.strip().upper())
@@ -199,6 +206,8 @@ async def list_places(
             | Province.name.ilike(pattern)
             | Country.name.ilike(pattern)
         )
+    if ids:
+        filters.append(Place.id.in_(ids))
     if bbox:
         min_lng, min_lat, max_lng, max_lat = _parse_bbox(bbox)
         envelope = func.ST_MakeEnvelope(min_lng, min_lat, max_lng, max_lat, 4326)
@@ -331,6 +340,7 @@ async def update_place(db: AsyncSession, place_id: UUID, payload: PlaceUpdate) -
         country = await ensure_country(db, country_name, country_iso)
         province = await ensure_province(db, province_name, province_code, country)
         place.province_id = province.id
+        place.province = province
 
     if longitude is not None or latitude is not None:
         current_point = to_shape(place.location)

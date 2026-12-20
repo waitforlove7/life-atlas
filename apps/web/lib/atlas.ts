@@ -376,6 +376,67 @@ export function findNearbyPlaces(
   return getJson<NearbyPlaceSummary[]>(`${API_URL}/places/nearby?${search.toString()}`, signal);
 }
 
+export interface ListPlacesParams {
+  statuses?: PlaceStatus[];
+  q?: string;
+  bbox?: string;
+  ids?: string[];
+  limit?: number;
+  offset?: number;
+}
+
+export interface PlaceListResult {
+  items: Place[];
+  total: number;
+}
+
+export async function listPlacesWithTotal(
+  params: ListPlacesParams = {},
+  signal?: AbortSignal,
+): Promise<PlaceListResult> {
+  const search = new URLSearchParams();
+  if (params.statuses && params.statuses.length > 0) {
+    for (const status of params.statuses) {
+      search.append('status', status);
+    }
+  }
+  const trimmedQ = params.q?.trim();
+  if (trimmedQ) {
+    search.set('q', trimmedQ);
+  }
+  if (params.bbox) {
+    search.set('bbox', params.bbox);
+  }
+  if (params.ids && params.ids.length > 0) {
+    for (const id of params.ids) {
+      search.append('ids', id);
+    }
+  }
+  search.set('limit', String(params.limit ?? 500));
+  if (params.offset && params.offset > 0) {
+    search.set('offset', String(params.offset));
+  }
+
+  const url = `${API_URL}/places?${search.toString()}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { signal });
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw cause;
+    }
+    throw new ApiError(`API unavailable: ${url}`, 0);
+  }
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response, url), response.status);
+  }
+  const items = (await response.json()) as Place[];
+  const rawTotal = response.headers.get('X-Total-Count');
+  const parsedTotal = rawTotal !== null ? Number(rawTotal) : NaN;
+  const total = Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : items.length;
+  return { items, total };
+}
+
 export function getAiStatus(signal?: AbortSignal): Promise<AiStatus> {
   return getJson<AiStatus>(`${API_URL}/ai/status`, signal);
 }

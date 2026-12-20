@@ -9,6 +9,7 @@ import {
   PLACE_STATUS_LABELS,
   getJson,
   getStatusColor,
+  listPlacesWithTotal,
   type BasemapMode,
   type CountryStat,
   type MapContextMenuEvent,
@@ -17,6 +18,7 @@ import {
   type PlaceStatus,
   type ProvinceStat,
   type SelectedProvince,
+  type Summary,
   type ViewLevel,
 } from '../lib/atlas';
 
@@ -62,24 +64,30 @@ function buildGraticule(): GeoJSON.FeatureCollection<GeoJSON.LineString> {
   return { type: 'FeatureCollection', features };
 }
 
-function filterPlaces(
-  places: Place[],
-  statuses: PlaceStatus[],
-  query: string,
-): Place[] {
-  const statusSet = statuses.length > 0 ? new Set(statuses) : null;
-  const trimmed = query.trim().toLowerCase();
-  if (!statusSet && !trimmed) return places;
+function computeSafeViewportBbox(instance: maplibregl.Map): string | undefined {
+  if (instance.getZoom() < 3.5) return undefined;
+  const bounds = instance.getBounds();
+  const west = bounds.getWest();
+  const east = bounds.getEast();
+  const south = bounds.getSouth();
+  const north = bounds.getNorth();
+  if (!Number.isFinite(west) || !Number.isFinite(east) || !Number.isFinite(south) || !Number.isFinite(north)) {
+    return undefined;
+  }
+  if (west < -180 || east > 180) return undefined;
+  const lngSpan = east - west;
+  if (lngSpan <= 0 || lngSpan >= 340) return undefined;
+  const latSpan = north - south;
+  if (latSpan <= 0) return undefined;
 
-  return places.filter((place) => {
-    if (statusSet && !statusSet.has(place.status)) return false;
-    if (!trimmed) return true;
-    return (
-      place.name.toLowerCase().includes(trimmed) ||
-      place.country.toLowerCase().includes(trimmed) ||
-      place.province.toLowerCase().includes(trimmed)
-    );
-  });
+  const padLng = lngSpan * 0.15;
+  const padLat = latSpan * 0.15;
+  const minLng = Math.max(-180, west - padLng);
+  const maxLng = Math.min(180, east + padLng);
+  const minLat = Math.max(-90, south - padLat);
+  const maxLat = Math.min(90, north + padLat);
+  if (minLng >= maxLng || minLat >= maxLat) return undefined;
+  return `${minLng.toFixed(4)},${minLat.toFixed(4)},${maxLng.toFixed(4)},${maxLat.toFixed(4)}`;
 }
 
 function toPlacesFeatureCollection(
@@ -210,10 +218,15 @@ export function useAtlasMap({
 
   const placesRef = useRef<Place[]>([]);
   const placesByIdRef = useRef<Map<string, Place>>(new Map());
+  const highlightedPlacesCacheRef = useRef<Map<string, Place>>(new Map());
   const visitedCountriesRef = useRef<string[]>([]);
   const visitedProvincesRef = useRef<Set<string>>(new Set());
   const admin1CacheRef = useRef<Map<string, GeoJSON.FeatureCollection>>(new Map());
   const countrySeqRef = useRef(0);
+  const placesQuerySeqRef = useRef(0);
+  const placesAbortRef = useRef<AbortController | null>(null);
+  const lastBboxRef = useRef<string | undefined>(undefined);
+  const moveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showWorldRef = useRef<() => void>(() => undefined);
   const showProvinceRef = useRef<() => void>(() => undefined);
   const selectedCountryIsoRef = useRef('');
@@ -409,29 +422,26 @@ export function useAtlasMap({
 
   const syncPlaceSources = useCallback((instance: maplibregl.Map) => {
     const currentTheme = themeRef.current;
-    const filtered = filterPlaces(placesRef.current, filterStatusesRef.current, searchQueryRef.current);
-    setTotalPlacesCount(placesRef.current.length);
-    setVisiblePlacesCount(filtered.length);
 
     const placesSource = instance.getSource('places') as maplibregl.GeoJSONSource | undefined;
     if (placesSource) {
-      placesSource.setData(toPlacesFeatureCollection(filtered, currentTheme));
+      placesSource.setData(toPlacesFeatureCollection(placesRef.current, currentTheme));
     }
 
     const highlightSource = instance.getSource('highlighted-places') as
       | maplibregl.GeoJSONSource
       | undefined;
     if (highlightSource) {
-      const highlightIdSet = new Set(highlightedIdsRef.current);
-      const highlighted =
-        highlightIdSet.size > 0
-          ? placesRef.current.filter((place) => highlightIdSet.has(place.id))
-          : [];
+      const highlighted: Place[] = [];
+      for (const id of highlightedIdsRef.current) {
+        const found = placesByIdRef.current.get(id) ?? highlightedPlacesCacheRef.current.get(id);
+        if (found) highlighted.push(found);
+      }
       highlightSource.setData(toPlacesFeatureCollection(highlighted, currentTheme));
     }
   }, []);
 
-  const syncMapSources = useCallback(
+  const syncProvinceAndVisuals = useCallback(
     (instance: maplibregl.Map) => {
       syncPlaceSources(instance);
       const iso = selectedCountryIsoRef.current;
@@ -457,15 +467,13 @@ export function useAtlasMap({
     [applyVisualState, syncPlaceSources],
   );
 
-  const fetchAtlasData = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
+  const fetchAtlasMetadata = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
     try {
-      const [places, countryStats, provinceStats] = await Promise.all([
-        getJson<Place[]>(`${API_URL}/places?limit=2000`, signal),
+      const [countryStats, provinceStats, summary] = await Promise.all([
         getJson<CountryStat[]>(`${API_URL}/stats/countries?visited_only=true`, signal),
         getJson<ProvinceStat[]>(`${API_URL}/stats/provinces?visited_only=true`, signal),
+        getJson<Summary>(`${API_URL}/stats/summary`, signal),
       ]);
-      placesRef.current = places;
-      placesByIdRef.current = new Map(places.map((p) => [p.id, p]));
       visitedCountriesRef.current = countryStats
         .filter((item) => item.visited)
         .map((item) => item.iso_code);
@@ -474,7 +482,7 @@ export function useAtlasMap({
           .filter((item) => item.visited)
           .map((item) => `${item.country_iso}:${item.code}`),
       );
-      setTotalPlacesCount(places.length);
+      setTotalPlacesCount(summary.places_total);
       onErrorRef.current(null);
       return true;
     } catch (cause) {
@@ -484,12 +492,84 @@ export function useAtlasMap({
     }
   }, []);
 
+  const fetchVisiblePlaces = useCallback(
+    async (
+      instance: maplibregl.Map | null,
+      options?: { signal?: AbortSignal; forceNoBbox?: boolean },
+    ): Promise<boolean> => {
+      placesAbortRef.current?.abort();
+      const controller = new AbortController();
+      placesAbortRef.current = controller;
+      const seq = ++placesQuerySeqRef.current;
+
+      const externalSignal = options?.signal;
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+          return false;
+        }
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+
+      const trimmedQ = searchQueryRef.current.trim();
+      const bbox =
+        options?.forceNoBbox || trimmedQ || !instance
+          ? undefined
+          : computeSafeViewportBbox(instance);
+      lastBboxRef.current = bbox;
+
+      try {
+        const result = await listPlacesWithTotal(
+          {
+            statuses: filterStatusesRef.current,
+            q: trimmedQ || undefined,
+            bbox,
+            limit: bbox ? 500 : 2000,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== placesQuerySeqRef.current) return false;
+
+        placesRef.current = result.items;
+        const nextById = new Map<string, Place>(highlightedPlacesCacheRef.current);
+        for (const place of result.items) {
+          nextById.set(place.id, place);
+        }
+        placesByIdRef.current = nextById;
+        setVisiblePlacesCount(result.total);
+        onErrorRef.current(null);
+
+        if (map.current && loadedRef.current) {
+          syncPlaceSources(map.current);
+        }
+        return true;
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return false;
+        if (seq === placesQuerySeqRef.current) {
+          onErrorRef.current('Personal data is unavailable. The map is shown in offline mode.');
+        }
+        return false;
+      } finally {
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+        if (placesAbortRef.current === controller) {
+          placesAbortRef.current = null;
+        }
+      }
+    },
+    [syncPlaceSources],
+  );
+
   const refreshData = useCallback(async () => {
-    const ok = await fetchAtlasData();
-    if (ok && map.current && loadedRef.current) {
-      syncMapSources(map.current);
+    highlightedPlacesCacheRef.current.clear();
+    const [metaOk, placesOk] = await Promise.all([
+      fetchAtlasMetadata(),
+      fetchVisiblePlaces(map.current),
+    ]);
+    if ((metaOk || placesOk) && map.current && loadedRef.current) {
+      syncProvinceAndVisuals(map.current);
     }
-  }, [fetchAtlasData, syncMapSources]);
+  }, [fetchAtlasMetadata, fetchVisiblePlaces, syncProvinceAndVisuals]);
 
   const resetStreetsError = useCallback(() => {
     streetsFailedRef.current = { light: false, dark: false };
@@ -521,7 +601,10 @@ export function useAtlasMap({
     container.addEventListener('mousedown', handlePointerDown);
 
     async function initialize() {
-      await fetchAtlasData(abortController.signal);
+      await Promise.all([
+        fetchAtlasMetadata(abortController.signal),
+        fetchVisiblePlaces(null, { signal: abortController.signal, forceNoBbox: true }),
+      ]);
       if (disposed || !container) return;
 
       const initialColors = MAP_THEMES[themeRef.current];
@@ -732,18 +815,10 @@ export function useAtlasMap({
           paint: { 'line-color': colors.outline, 'line-width': 0.75 },
         } as maplibregl.LayerSpecification);
 
-        const initialFiltered = filterPlaces(
-          placesRef.current,
-          filterStatusesRef.current,
-          searchQueryRef.current,
-        );
-        setTotalPlacesCount(placesRef.current.length);
-        setVisiblePlacesCount(initialFiltered.length);
-
         // WebGL GeoJSON clustering: places stay visible and interactive at every zoom level.
         instance.addSource('places', {
           type: 'geojson',
-          data: toPlacesFeatureCollection(initialFiltered, themeRef.current),
+          data: toPlacesFeatureCollection(placesRef.current, themeRef.current),
           cluster: true,
           clusterMaxZoom: 12,
           clusterRadius: 42,
@@ -955,6 +1030,17 @@ export function useAtlasMap({
         instance.on('movestart', dismissContextMenu);
         instance.on('click', dismissContextMenu);
 
+        instance.on('moveend', () => {
+          if (searchQueryRef.current.trim()) return;
+          const nextBbox = computeSafeViewportBbox(instance);
+          if (nextBbox === lastBboxRef.current) return;
+          if (moveDebounceRef.current) clearTimeout(moveDebounceRef.current);
+          moveDebounceRef.current = setTimeout(() => {
+            moveDebounceRef.current = null;
+            void fetchVisiblePlaces(instance);
+          }, 200);
+        });
+
         applyVisualState(instance);
         setLoading(false);
       });
@@ -965,13 +1051,18 @@ export function useAtlasMap({
       disposed = true;
       loadedRef.current = false;
       abortController.abort();
+      placesAbortRef.current?.abort();
+      if (moveDebounceRef.current) {
+        clearTimeout(moveDebounceRef.current);
+        moveDebounceRef.current = null;
+      }
       container.removeEventListener('mousedown', handlePointerDown);
       popupRef.current?.remove();
       popupRef.current = null;
       map.current?.remove();
       map.current = null;
     };
-  }, [fetchAtlasData, applyVisualState]);
+  }, [fetchAtlasMetadata, fetchVisiblePlaces, applyVisualState]);
 
   useEffect(() => {
     const instance = map.current;
@@ -983,68 +1074,109 @@ export function useAtlasMap({
   useEffect(() => {
     const instance = map.current;
     if (!instance || !loadedRef.current) return;
-    syncPlaceSources(instance);
-  }, [filterStatuses, searchQuery, syncPlaceSources]);
+    const delayMs = searchQuery.trim() ? 220 : 0;
+    const timer = setTimeout(() => {
+      void fetchVisiblePlaces(instance);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [filterStatuses, searchQuery, fetchVisiblePlaces]);
 
   useEffect(() => {
     const instance = map.current;
     if (!instance || !loadedRef.current) return;
 
-    syncPlaceSources(instance);
-    applyVisualState(instance);
+    const controller = new AbortController();
+    let cancelled = false;
 
-    const key = `${highlightNonce}:${highlightedPlaceIds.join(',')}`;
-    if (key === lastHighlightKeyRef.current) return;
-    lastHighlightKeyRef.current = key;
-
-    if (highlightedPlaceIds.length === 0) return;
-
-    const idSet = new Set(highlightedPlaceIds);
-    const matched = placesRef.current.filter((place) => idSet.has(place.id));
-    if (matched.length === 0) return;
-
-    // Ensure cross-country highlights show world country outlines cleanly.
-    const currentIso = selectedCountryIsoRef.current;
-    if (currentIso && matched.some((place) => place.country_iso !== currentIso)) {
-      countrySeqRef.current += 1;
-      selectedCountryIsoRef.current = '';
-      selectedCountryNameRef.current = '';
-      if (instance.getLayer('provinces-fill')) {
-        instance.setLayoutProperty('provinces-fill', 'visibility', 'none');
+    const applyHighlights = async () => {
+      if (highlightedPlaceIds.length > 0) {
+        const missingIds = highlightedPlaceIds.filter(
+          (id) => !placesByIdRef.current.has(id) && !highlightedPlacesCacheRef.current.has(id),
+        );
+        if (missingIds.length > 0) {
+          try {
+            const { items } = await listPlacesWithTotal(
+              { ids: missingIds.slice(0, 200), limit: Math.min(200, missingIds.length) },
+              controller.signal,
+            );
+            if (cancelled || controller.signal.aborted) return;
+            for (const place of items) {
+              highlightedPlacesCacheRef.current.set(place.id, place);
+              placesByIdRef.current.set(place.id, place);
+            }
+          } catch (cause) {
+            if (cause instanceof DOMException && cause.name === 'AbortError') return;
+          }
+        }
       }
-      if (instance.getLayer('provinces-outline')) {
-        instance.setLayoutProperty('provinces-outline', 'visibility', 'none');
-      }
-      if (instance.getLayer('countries-fill')) {
-        instance.setLayoutProperty('countries-fill', 'visibility', 'visible');
-      }
-      if (instance.getLayer('countries-outline')) {
-        instance.setLayoutProperty('countries-outline', 'visibility', 'visible');
-      }
-      setLevel('country');
-      setCountryName('');
-      setCountryIso('');
-      setProvinceName('');
-      setSelectedProvince(null);
-    }
 
-    if (matched.length === 1) {
-      instance.flyTo({
-        center: [matched[0].longitude, matched[0].latitude],
-        zoom: 6,
-        duration: 700,
-      });
-      return;
-    }
+      if (cancelled || controller.signal.aborted || !loadedRef.current) return;
 
-    const bounds = boundsForCoords(matched.map((place) => [place.longitude, place.latitude]));
-    if (!bounds.isEmpty()) {
-      instance.fitBounds(bounds, {
-        padding: { top: 96, bottom: 96, left: 72, right: 72 },
-        maxZoom: 8,
-        duration: 700,
-      });
-    }
+      syncPlaceSources(instance);
+      applyVisualState(instance);
+
+      const key = `${highlightNonce}:${highlightedPlaceIds.join(',')}`;
+      if (key === lastHighlightKeyRef.current) return;
+      lastHighlightKeyRef.current = key;
+
+      if (highlightedPlaceIds.length === 0) return;
+
+      const matched: Place[] = [];
+      for (const id of highlightedPlaceIds) {
+        const found = placesByIdRef.current.get(id) ?? highlightedPlacesCacheRef.current.get(id);
+        if (found) matched.push(found);
+      }
+      if (matched.length === 0) return;
+
+      // Ensure cross-country highlights show world country outlines cleanly.
+      const currentIso = selectedCountryIsoRef.current;
+      if (currentIso && matched.some((place) => place.country_iso !== currentIso)) {
+        countrySeqRef.current += 1;
+        selectedCountryIsoRef.current = '';
+        selectedCountryNameRef.current = '';
+        if (instance.getLayer('provinces-fill')) {
+          instance.setLayoutProperty('provinces-fill', 'visibility', 'none');
+        }
+        if (instance.getLayer('provinces-outline')) {
+          instance.setLayoutProperty('provinces-outline', 'visibility', 'none');
+        }
+        if (instance.getLayer('countries-fill')) {
+          instance.setLayoutProperty('countries-fill', 'visibility', 'visible');
+        }
+        if (instance.getLayer('countries-outline')) {
+          instance.setLayoutProperty('countries-outline', 'visibility', 'visible');
+        }
+        setLevel('country');
+        setCountryName('');
+        setCountryIso('');
+        setProvinceName('');
+        setSelectedProvince(null);
+      }
+
+      if (matched.length === 1) {
+        instance.flyTo({
+          center: [matched[0].longitude, matched[0].latitude],
+          zoom: 6,
+          duration: 700,
+        });
+        return;
+      }
+
+      const bounds = boundsForCoords(matched.map((place) => [place.longitude, place.latitude]));
+      if (!bounds.isEmpty()) {
+        instance.fitBounds(bounds, {
+          padding: { top: 96, bottom: 96, left: 72, right: 72 },
+          maxZoom: 8,
+          duration: 700,
+        });
+      }
+    };
+
+    void applyHighlights();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [highlightedPlaceIds, highlightNonce, syncPlaceSources, applyVisualState]);
 
   return {

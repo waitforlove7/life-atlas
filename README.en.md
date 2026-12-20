@@ -7,9 +7,9 @@ Life Atlas is a personal travel and life map built with Next.js, FastAPI, and Po
 ## Features
 
 - **Editorial Atlas UI**: Light archival parchment and dark midnight-ink themes built with Tailwind v4 and accessible primitives, offline graticule vector map with optional keyless Carto street tiles
-- **WebGL clustering and filters**: Places stay visible at all zoom levels with search, status filtering, hover tooltips, and AI-driven map highlighting
+- **WebGL clustering and server-side filtering**: Places stay visible at all zoom levels with right-click map place creation, backend `GET /places?q=&status=&bbox=` queries, hover tooltips, and AI-driven map highlighting
 - **PostGIS spatial engine**: `ST_Contains` region lookup, `bbox` viewport queries, and `ST_DWithin` radius search backed by `GIST` indexes
-- **AI Footprint Assistant (EN / ZH)**: OpenAI-compatible adapter (DeepSeek, Qwen, Gemini OpenAI endpoint, OpenAI, or Ollama) with 7 typed tools and **zero direct DB writes**. Mutation requests return editable confirmation cards that save only after explicit user confirmation
+- **AI Footprint Assistant (EN / ZH + SSE streaming)**: OpenAI-compatible adapter (DeepSeek, Qwen, Gemini OpenAI endpoint, OpenAI, or Ollama) with 8 typed tools (including `get_place_detail` and `<untrusted_user_data>` prompt-injection isolation) and **zero direct DB writes**. Supports SSE streaming with live tool progress and editable HITL confirmation cards
 - **Hardened media pipeline**: Chunked 10 MB upload cap (`413`), Pillow decoding, EXIF/GPS stripping, atomic cover clearing, and orphan cleanup on delete
 - **Statistics and timeline**: Multiple visit dates, gap-filled monthly cumulative trend, and summary counts
 
@@ -18,8 +18,8 @@ Life Atlas is a personal travel and life map built with Next.js, FastAPI, and Po
 ```powershell
 Copy-Item .env.example .env
 # Optional: set LLM_BASE_URL / LLM_API_KEY / LLM_MODEL to enable AI chat
+# Migrations and idempotent PostGIS boundary import run automatically on first boot
 docker compose up -d --build
-apps/api/venv/Scripts/python.exe scripts/import_boundaries.py
 ```
 
 - Frontend: http://localhost:3000
@@ -60,8 +60,9 @@ $env:TEST_DATABASE_URL="postgresql+asyncpg://atlas:atlas@localhost:5432/lifeatla
 .\venv\Scripts\python.exe -m pytest -v
 
 npm.cmd run lint --prefix apps/web
-npx.cmd --prefix apps/web tsc --noEmit -p apps/web/tsconfig.json
+apps/web/node_modules/.bin/tsc.cmd --noEmit -p apps/web/tsconfig.json
 npm.cmd run build --prefix apps/web
+npm.cmd run test:e2e --prefix apps/web
 ```
 
 ## API Overview
@@ -70,12 +71,12 @@ npm.cmd run build --prefix apps/web
 | --- | --- | --- |
 | GET | `/health` / `/ready` | Liveness and database readiness |
 | GET | `/geo/lookup?lng=&lat=` | PostGIS `ST_Contains` region lookup |
-| GET | `/places` | List places (`status`, `country`, `bbox`, `q`, `limit`, `offset`, `X-Total-Count`) |
+| GET | `/places` | List places (multi-value `status`, `country`, `bbox`, `q`, `ids`, `limit`, `offset`, `X-Total-Count`) |
 | GET | `/places/nearby?lng=&lat=&radius_km=&limit=` | PostGIS `ST_DWithin` radius search (`distance_km`) |
 | POST / GET / PATCH / DELETE | `/places`, `/{id}` | Place CRUD with explicit-null rejection and disk cleanup |
 | POST / DELETE | `/places/{id}/visits`, `/{visit_id}` | Visit records (JSON body: `{"visit_date": "2026-07-20"}`) |
 | POST / PATCH / DELETE | `/places/{id}/albums`, `/{album_id}` | Album upload (≤10 MB, EXIF stripped), caption edit, delete |
 | GET | `/stats/*` | Summary, countries/provinces (`visited_only`), status breakdown, gap-filled timeline |
 | GET | `/ai/status` | AI configuration status |
-| POST | `/ai/chat` | Natural-language Q&A with tool trace, map highlights, and HITL proposals |
+| POST | `/ai/chat` / `/ai/chat/stream` | Natural-language Q&A (JSON and SSE streaming with tool progress, map highlights, and HITL proposals) |
 | POST | `/ai/recap` | Grounded travel recap (deterministic fallback when LLM is unconfigured) |

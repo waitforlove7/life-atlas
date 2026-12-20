@@ -5,10 +5,12 @@ Usage (from repository root):
 
 Existing countries, provinces, places, visits, and albums are preserved:
 only geometry columns are populated/updated, and missing reference rows are inserted.
+Pass --skip-if-populated for fast container startup when boundaries already exist.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import sys
@@ -17,28 +19,53 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 API_DIR = REPO_ROOT / "apps" / "api"
-sys.path.insert(0, str(API_DIR))
+if API_DIR.is_dir():
+    sys.path.insert(0, str(API_DIR))
+elif Path("/app").is_dir():
+    sys.path.insert(0, "/app")
 
-from sqlalchemy import text  # noqa: E402
-from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
-
-from core.config import settings  # noqa: E402
+from core.config import settings
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 DATA_DIR = REPO_ROOT / "apps" / "web" / "public" / "data"
 
 
-async def import_boundaries(data_dir: Path = DATA_DIR) -> tuple[int, int]:
-    countries_path = data_dir / "countries.geojson"
-    admin1_dir = data_dir / "admin1"
-    if not countries_path.exists():
-        raise FileNotFoundError(f"Missing {countries_path}. Run scripts/fetch_boundaries.py first.")
-
-    countries_data = json.loads(countries_path.read_text(encoding="utf-8"))
+async def import_boundaries(
+    data_dir: Path = DATA_DIR,
+    *,
+    skip_if_populated: bool = False,
+) -> tuple[int, int]:
     engine = create_async_engine(settings.database_url, echo=False)
 
     country_count = 0
     province_count = 0
     try:
+        if skip_if_populated:
+            async with engine.connect() as conn:
+                existing_countries = int(
+                    await conn.scalar(text("SELECT count(*) FROM countries WHERE geom IS NOT NULL"))
+                    or 0
+                )
+                existing_provinces = int(
+                    await conn.scalar(text("SELECT count(*) FROM provinces WHERE geom IS NOT NULL"))
+                    or 0
+                )
+            if existing_countries > 0 and existing_provinces > 0:
+                print(
+                    f"Boundaries already populated ({existing_countries} countries, "
+                    f"{existing_provinces} provinces); skipping import."
+                )
+                return existing_countries, existing_provinces
+
+        countries_path = data_dir / "countries.geojson"
+        admin1_dir = data_dir / "admin1"
+        if not countries_path.exists():
+            raise FileNotFoundError(
+                f"Missing {countries_path}. Run scripts/fetch_boundaries.py first."
+            )
+
+        countries_data = json.loads(countries_path.read_text(encoding="utf-8"))
         async with engine.begin() as conn:
             for feature in countries_data["features"]:
                 iso_code = feature["properties"]["iso_code"]
@@ -108,12 +135,20 @@ async def import_boundaries(data_dir: Path = DATA_DIR) -> tuple[int, int]:
     finally:
         await engine.dispose()
 
+    print(f"Imported {country_count} countries and {province_count} provinces into PostGIS")
     return country_count, province_count
 
 
 def main() -> None:
-    country_count, province_count = asyncio.run(import_boundaries())
-    print(f"Imported {country_count} countries and {province_count} provinces into PostGIS")
+    parser = argparse.ArgumentParser(description="Import Natural Earth boundaries into PostGIS.")
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument(
+        "--skip-if-populated",
+        action="store_true",
+        help="Exit immediately if countries and provinces already contain geometries.",
+    )
+    args = parser.parse_args()
+    asyncio.run(import_boundaries(data_dir=args.data_dir, skip_if_populated=args.skip_if_populated))
 
 
 if __name__ == "__main__":

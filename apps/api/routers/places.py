@@ -31,18 +31,26 @@ async def create_place(
 @router.get("", response_model=list[PlaceSummary])
 async def list_places(
     response: Response,
-    status: PlaceStatus | None = None,
+    status: list[PlaceStatus] | None = Query(default=None),
     country: str | None = None,
     bbox: str | None = Query(
         default=None, description="min_lng,min_lat,max_lng,max_lat (WGS84)"
     ),
     q: str | None = Query(default=None, max_length=200),
+    ids: list[UUID] | None = Query(default=None, max_length=200),
     limit: int = Query(default=500, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
 ) -> list[PlaceSummary]:
     items, total = await place_service.list_places(
-        db, status=status, country=country, bbox=bbox, q=q, limit=limit, offset=offset
+        db,
+        status=status,
+        country=country,
+        bbox=bbox,
+        q=q,
+        ids=ids,
+        limit=limit,
+        offset=offset,
     )
     response.headers["X-Total-Count"] = str(total)
     return items

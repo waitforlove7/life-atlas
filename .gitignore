@@ -1,6 +1,8 @@
 # Node
 node_modules/
 .next/
+playwright-report/
+test-results/
 
 # Python
 __pycache__/

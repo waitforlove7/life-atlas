@@ -27,6 +27,24 @@ services:
         condition: service_healthy
     restart: "no"
 
+  import-boundaries:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    command: ["python", "/scripts/import_boundaries.py", "--data-dir", "/data", "--skip-if-populated"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-atlas}:${POSTGRES_PASSWORD:-atlas}@db:5432/${POSTGRES_DB:-lifeatlas}
+      PYTHONPATH: /app
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./apps/web/public/data:/data:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build:
       context: .
@@ -49,6 +67,8 @@ services:
       db:
         condition: service_healthy
       migrate:
+        condition: service_completed_successfully
+      import-boundaries:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]

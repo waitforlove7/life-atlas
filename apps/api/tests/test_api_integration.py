@@ -152,6 +152,37 @@ async def test_place_crud_validation_bbox_and_stats(client):
     )
     assert bad_cover.status_code == 422
 
+    # Updating region immediately returns the new country/province in PATCH response (no stale cache).
+    moved = await ac.patch(
+        f"/places/{place_id}",
+        json={
+            "longitude": 139.75,
+            "latitude": 35.66,
+            "country_name": "Japan",
+            "country_iso": "JPN",
+            "province_name": "Tokyo",
+            "province_code": "JP-13",
+        },
+    )
+    assert moved.status_code == 200
+    assert moved.json()["country_iso"] == "JPN"
+    assert moved.json()["province_code"] == "JP-13"
+    # Move back to Paris so subsequent bbox/stats assertions remain unchanged.
+    restored = await ac.patch(
+        f"/places/{place_id}",
+        json={
+            "longitude": 2.2945,
+            "latitude": 48.8584,
+            "country_name": "France",
+            "country_iso": "FRA",
+            "province_name": "Paris",
+            "province_code": "FR-75",
+        },
+    )
+    assert restored.status_code == 200
+    assert restored.json()["country_iso"] == "FRA"
+    assert restored.json()["province_code"] == "FR-75"
+
     # Duplicate visit date returns 409; wishlist visit returns 422.
     dup_visit = await ac.post(f"/places/{place_id}/visits", json={"visit_date": "2025-01-10"})
     assert dup_visit.status_code == 409
@@ -181,6 +212,20 @@ async def test_place_crud_validation_bbox_and_stats(client):
     assert in_box.status_code == 200
     assert in_box.headers["X-Total-Count"] == "1"
     assert len(in_box.json()) == 1
+
+    # Multi-status and explicit IDs query.
+    multi_status = await ac.get("/places", params=[("status", "visited"), ("status", "wishlist")])
+    assert multi_status.status_code == 200
+    assert multi_status.headers["X-Total-Count"] == "2"
+
+    single_status = await ac.get("/places", params={"status": "wishlist"})
+    assert single_status.status_code == 200
+    assert [p["id"] for p in single_status.json()] == [wish.json()["id"]]
+
+    by_ids = await ac.get("/places", params=[("ids", place_id)])
+    assert by_ids.status_code == 200
+    assert by_ids.headers["X-Total-Count"] == "1"
+    assert [p["id"] for p in by_ids.json()] == [place_id]
 
     out_box = await ac.get("/places", params={"bbox": "10,10,12,12"})
     assert out_box.status_code == 200
