@@ -12,8 +12,8 @@ import {
   generateAiRecap,
   getAiStatus,
   getJson,
-  sendAiChat,
   sendJson,
+  streamAiChat,
   type ActionProposal,
   type AiChatHistoryMessage,
   type AiRecapResponse,
@@ -36,7 +36,24 @@ interface ChatTurn {
   highlightPlaceIds?: string[];
   proposals?: ActionProposal[];
   toolCalls?: ToolCallTrace[];
+  activeTool?: string | null;
+  streaming?: boolean;
   error?: boolean;
+}
+
+const TOOL_PROGRESS_LABELS: Record<string, string> = {
+  search_places: 'Searching your places',
+  get_place_detail: 'Reading place details',
+  find_nearby_places: 'Checking nearby places',
+  get_atlas_summary: 'Checking atlas summary',
+  get_visit_timeline: 'Reading visit timeline',
+  get_status_breakdown: 'Checking status breakdown',
+  propose_create_place: 'Preparing place proposal',
+  propose_add_visit: 'Preparing visit proposal',
+};
+
+function formatToolLabel(name: string): string {
+  return TOOL_PROGRESS_LABELS[name] ?? `Running ${name}`;
 }
 
 interface CountryOption {
@@ -516,6 +533,13 @@ export default function AssistantDrawer({
 
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const fetchedStatusRef = useRef(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || fetchedStatusRef.current) return;
@@ -566,8 +590,11 @@ export default function AssistantDrawer({
   }, [open, mode, countries.length]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [turns.length, sending]);
+    scrollEndRef.current?.scrollIntoView({
+      behavior: sending ? 'auto' : 'smooth',
+      block: 'end',
+    });
+  }, [turns, sending]);
 
   function handleShowOnMap(ids: string[]) {
     onHighlightPlaces(ids);
@@ -576,54 +603,122 @@ export default function AssistantDrawer({
     }
   }
 
+  function stopStreaming() {
+    streamAbortRef.current?.abort();
+  }
+
   async function submitPrompt(rawText: string) {
     const trimmed = rawText.trim();
     if (!trimmed || sending) return;
 
     const history: AiChatHistoryMessage[] = turns
-      .filter((turn) => !turn.error)
+      .filter((turn) => !turn.error && !turn.streaming && turn.content.trim().length > 0)
       .slice(-12)
       .map((turn) => ({ role: turn.role, content: turn.content }));
 
     const userTurn: ChatTurn = { id: makeId(), role: 'user', content: trimmed };
-    setTurns((prev) => [...prev, userTurn]);
+    const assistantId = makeId();
+    const placeholderTurn: ChatTurn = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      toolCalls: [],
+      activeTool: null,
+      streaming: true,
+    };
+    setTurns((prev) => [...prev, userTurn, placeholderTurn]);
     setInput('');
     setSending(true);
 
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    const patchAssistant = (updater: (turn: ChatTurn) => ChatTurn) => {
+      setTurns((prev) =>
+        prev.map((turn) => (turn.id === assistantId ? updater(turn) : turn)),
+      );
+    };
+
     try {
-      const response = await sendAiChat({
-        message: trimmed,
-        history,
-        map_context: {
-          country_iso: countryIso || null,
-          province_code: provinceCode || null,
-          highlighted_ids: highlightedPlaceIds,
-        },
-      });
-      setTurns((prev) => [
-        ...prev,
+      const response = await streamAiChat(
         {
-          id: makeId(),
-          role: 'assistant',
-          content: response.reply,
-          degraded: response.degraded,
-          highlightPlaceIds: response.highlight_place_ids,
-          proposals: response.proposals,
-          toolCalls: response.tool_calls,
+          message: trimmed,
+          history,
+          map_context: {
+            country_iso: countryIso || null,
+            province_code: provinceCode || null,
+            highlighted_ids: highlightedPlaceIds,
+          },
         },
-      ]);
+        (event) => {
+          if (event.type === 'tool_start') {
+            patchAssistant((turn) => ({
+              ...turn,
+              content: '',
+              activeTool: event.name,
+            }));
+          } else if (event.type === 'tool_end') {
+            patchAssistant((turn) => ({
+              ...turn,
+              activeTool: null,
+              toolCalls: [...(turn.toolCalls ?? []), event.trace],
+            }));
+          } else if (event.type === 'delta') {
+            patchAssistant((turn) => ({
+              ...turn,
+              content: turn.content + event.content,
+            }));
+          } else if (event.type === 'done') {
+            patchAssistant((turn) => ({
+              ...turn,
+              content: event.response.reply,
+              degraded: event.response.degraded,
+              highlightPlaceIds: event.response.highlight_place_ids,
+              proposals: event.response.proposals,
+              toolCalls: event.response.tool_calls,
+              activeTool: null,
+              streaming: false,
+            }));
+          }
+        },
+        controller.signal,
+      );
+
+      patchAssistant((turn) => ({
+        ...turn,
+        content: response.reply,
+        degraded: response.degraded,
+        highlightPlaceIds: response.highlight_place_ids,
+        proposals: response.proposals,
+        toolCalls: response.tool_calls,
+        activeTool: null,
+        streaming: false,
+      }));
     } catch (cause) {
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: makeId(),
-          role: 'assistant',
+      if (cause instanceof DOMException && cause.name === 'AbortError') {
+        setTurns((prev) =>
+          prev.flatMap((turn) => {
+            if (turn.id !== assistantId) return [turn];
+            if (!turn.content.trim() && (!turn.toolCalls || turn.toolCalls.length === 0)) {
+              return [];
+            }
+            return [{ ...turn, activeTool: null, streaming: false }];
+          }),
+        );
+      } else {
+        patchAssistant((turn) => ({
+          ...turn,
           content:
             cause instanceof Error ? cause.message : 'Unable to reach the assistant right now.',
+          activeTool: null,
+          streaming: false,
           error: true,
-        },
-      ]);
+        }));
+      }
     } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
       setSending(false);
     }
   }
@@ -719,13 +814,51 @@ export default function AssistantDrawer({
                     <p className="text-[length:var(--text-sm)] font-medium text-[var(--text-muted)]">
                       {turn.role === 'user' ? 'You' : 'Assistant'}
                     </p>
-                    <p
-                      className={`max-w-[65ch] whitespace-pre-wrap text-[length:var(--text-body)] leading-relaxed ${
-                        turn.error ? 'text-[var(--danger)]' : 'text-[var(--text)]'
-                      }`}
-                    >
-                      {turn.content}
-                    </p>
+
+                    {turn.streaming && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="space-y-1.5 text-[length:var(--text-sm)] text-[var(--text-muted)]"
+                      >
+                        {turn.toolCalls && turn.toolCalls.length > 0 && (
+                          <ul className="space-y-1 pl-3 border-l border-[var(--border)]">
+                            {turn.toolCalls.map((call, idx) => (
+                              <li key={`${turn.id}-live-tool-${idx}`}>
+                                <span className="font-medium text-[var(--text)]">
+                                  {formatToolLabel(call.name)}
+                                </span>
+                                {' — '}
+                                <span>{call.summary}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {(turn.activeTool || !turn.content) && (
+                          <p className="flex items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className="inline-block h-2 w-2 rounded-full bg-[var(--accent)] animate-pulse"
+                            />
+                            <span>
+                              {turn.activeTool
+                                ? `${formatToolLabel(turn.activeTool)}...`
+                                : 'Searching your atlas...'}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {(turn.content || !turn.streaming) && (
+                      <p
+                        className={`max-w-[65ch] whitespace-pre-wrap text-[length:var(--text-body)] leading-relaxed ${
+                          turn.error ? 'text-[var(--danger)]' : 'text-[var(--text)]'
+                        }`}
+                      >
+                        {turn.content}
+                      </p>
+                    )}
 
                     {turn.degraded && (
                       <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
@@ -778,7 +911,7 @@ export default function AssistantDrawer({
                       </div>
                     )}
 
-                    {turn.toolCalls && turn.toolCalls.length > 0 && (
+                    {!turn.streaming && turn.toolCalls && turn.toolCalls.length > 0 && (
                       <details className="group border-t border-[var(--border)] pt-2.5 text-[length:var(--text-sm)]">
                         <summary className="cursor-pointer list-none font-medium text-[var(--text-muted)] hover:text-[var(--text)]">
                           Tool trace ({turn.toolCalls.length})
@@ -805,11 +938,6 @@ export default function AssistantDrawer({
               </div>
             )}
 
-            {sending && (
-              <p className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
-                Searching your atlas...
-              </p>
-            )}
             <div ref={scrollEndRef} />
           </div>
 
@@ -842,9 +970,16 @@ export default function AssistantDrawer({
               <span className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
                 {aiStatus?.model ? aiStatus.model : 'Press Enter to send'}
               </span>
-              <Button type="submit" disabled={sending || !input.trim()}>
-                {sending ? 'Sending...' : 'Send'}
-              </Button>
+              <div className="flex items-center gap-2">
+                {sending && (
+                  <Button variant="secondary" size="sm" onClick={stopStreaming}>
+                    Stop
+                  </Button>
+                )}
+                <Button type="submit" disabled={sending || !input.trim()}>
+                  {sending ? 'Streaming...' : 'Send'}
+                </Button>
+              </div>
             </div>
           </form>
         </div>

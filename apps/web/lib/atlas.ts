@@ -186,6 +186,13 @@ export interface AiChatResponse {
   tool_calls: ToolCallTrace[];
 }
 
+export type AiChatStreamEvent =
+  | { type: 'tool_start'; name: string; arguments: Record<string, unknown> }
+  | { type: 'tool_end'; trace: ToolCallTrace }
+  | { type: 'delta'; content: string }
+  | { type: 'done'; response: AiChatResponse }
+  | { type: 'error'; detail: string };
+
 export interface AiRecapRequest {
   year: number | null;
   country_iso: string | null;
@@ -382,6 +389,132 @@ export function sendAiChat(
   signal?: AbortSignal,
 ): Promise<AiChatResponse> {
   return sendJson<AiChatResponse>(`${API_URL}/ai/chat`, 'POST', payload, signal);
+}
+
+export async function streamAiChat(
+  payload: {
+    message: string;
+    history: AiChatHistoryMessage[];
+    map_context?: AiMapContext;
+  },
+  onEvent: (event: AiChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<AiChatResponse> {
+  const url = `${API_URL}/ai/chat/stream`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw cause;
+    }
+    throw new ApiError(`API unavailable: ${url}`, 0);
+  }
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response, url), response.status);
+  }
+  if (!response.body) {
+    throw new ApiError('Streaming response body is unavailable.', 0);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let doneResponse: AiChatResponse | null = null;
+  let streamError: string | null = null;
+
+  const dispatchFrame = (rawFrame: string) => {
+    const lines = rawFrame.split('\n');
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(dataLines.join('\n'));
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    const data = parsed as Record<string, unknown>;
+
+    if (eventName === 'delta' && typeof data.content === 'string') {
+      onEvent({ type: 'delta', content: data.content });
+    } else if (eventName === 'tool_start' && typeof data.name === 'string') {
+      onEvent({
+        type: 'tool_start',
+        name: data.name,
+        arguments:
+          data.arguments && typeof data.arguments === 'object'
+            ? (data.arguments as Record<string, unknown>)
+            : {},
+      });
+    } else if (eventName === 'tool_end' && data.trace && typeof data.trace === 'object') {
+      onEvent({ type: 'tool_end', trace: data.trace as ToolCallTrace });
+    } else if (eventName === 'done') {
+      doneResponse = data as unknown as AiChatResponse;
+      onEvent({ type: 'done', response: doneResponse });
+    } else if (eventName === 'error') {
+      const detail =
+        typeof data.detail === 'string' && data.detail.trim()
+          ? data.detail
+          : 'Unable to reach the assistant right now.';
+      streamError = detail;
+      onEvent({ type: 'error', detail });
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+      } else if (done) {
+        buffer += decoder.decode().replace(/\r\n/g, '\n');
+      }
+
+      let separatorIndex = buffer.indexOf('\n\n');
+      while (separatorIndex !== -1) {
+        const frame = buffer.slice(0, separatorIndex);
+        buffer = buffer.slice(separatorIndex + 2);
+        if (frame.trim()) {
+          dispatchFrame(frame);
+        }
+        separatorIndex = buffer.indexOf('\n\n');
+      }
+
+      if (done) break;
+    }
+    if (buffer.trim()) {
+      dispatchFrame(buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (streamError) {
+    throw new ApiError(streamError, 502);
+  }
+  if (!doneResponse) {
+    throw new ApiError('The assistant stream ended unexpectedly.', 0);
+  }
+  return doneResponse;
 }
 
 export function generateAiRecap(
