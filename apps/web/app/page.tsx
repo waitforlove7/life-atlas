@@ -14,7 +14,6 @@ import {
   API_URL,
   BASEMAP_STORAGE_KEY,
   PLACE_STATUS_OPTIONS,
-  STATS_STORAGE_KEY,
   THEME_STORAGE_KEY,
   getJson,
   getStatusColor,
@@ -40,6 +39,7 @@ const CONTEXT_MENU_WIDTH = 228;
 const CONTEXT_MENU_HEIGHT = 96;
 const CONTEXT_MENU_MARGIN = 12;
 const EXPANDED_CARD_MAX_WIDTH = 640;
+const HEADER_CARD_MAX_WIDTH = 780;
 
 function subscribeStorage(onStoreChange: () => void): () => void {
   window.addEventListener('storage', onStoreChange);
@@ -79,22 +79,10 @@ function useStoredBasemap(): [BasemapMode, (next: BasemapMode) => void] {
   return [basemap, setBasemap];
 }
 
-function useStoredStatsOpen(): [boolean, (next: boolean) => void] {
-  const open = useSyncExternalStore<boolean>(
-    subscribeStorage,
-    () => localStorage.getItem(STATS_STORAGE_KEY) === 'true',
-    () => false,
-  );
-  const setOpen = useCallback((next: boolean) => {
-    setStoredPreference(STATS_STORAGE_KEY, String(next));
-  }, []);
-  return [open, setOpen];
-}
-
 export default function Home() {
   const [theme, setTheme] = useStoredTheme();
   const [basemapMode, setBasemapMode] = useStoredBasemap();
-  const [showStats, setShowStats] = useStoredStatsOpen();
+  const [showStats, setShowStats] = useState(false);
 
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [addingPlace, setAddingPlace] = useState(false);
@@ -116,12 +104,14 @@ export default function Home() {
   const [breakdown, setBreakdown] = useState<StatusBreakdown[]>([]);
   const [timeline, setTimeline] = useState<TimelinePoint[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
-  const [statsLoadedOnce, setStatsLoadedOnce] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const headerLeftRef = useRef<HTMLDivElement>(null);
+  const headerBrandRef = useRef<HTMLHeadingElement>(null);
+  const headerNavRef = useRef<HTMLElement>(null);
   const headerRightRef = useRef<HTMLDivElement>(null);
   const panelContentRef = useRef<HTMLDivElement>(null);
+  const statsAbortRef = useRef<AbortController | null>(null);
   const [cardWidths, setCardWidths] = useState<{ collapsed: number; expanded: number } | null>(null);
   const [panelHeight, setPanelHeight] = useState(0);
 
@@ -142,34 +132,65 @@ export default function Home() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  useEffect(() => {
-    const measure = () => {
-      const vw = window.innerWidth;
-      const expanded = Math.min(EXPANDED_CARD_MAX_WIDTH, vw - 32);
-      if (vw < 768) {
-        setCardWidths({ collapsed: expanded, expanded });
-        return;
-      }
-      const leftW = headerLeftRef.current?.getBoundingClientRect().width ?? 0;
-      const rightW = headerRightRef.current?.getBoundingClientRect().width ?? 0;
-      const natural = Math.ceil(leftW + rightW + 52);
-      const collapsed = Math.min(expanded, Math.max(360, natural));
+  const measureCardWidths = useCallback(() => {
+    const vw = window.innerWidth;
+    const viewportCap = Math.max(320, vw - 32);
+    const baseExpanded = Math.min(EXPANDED_CARD_MAX_WIDTH, viewportCap);
+    if (vw < 768) {
       setCardWidths((prev) =>
-        prev && prev.collapsed === collapsed && prev.expanded === expanded
+        prev && prev.collapsed === viewportCap && prev.expanded === viewportCap
           ? prev
-          : { collapsed, expanded },
+          : { collapsed: viewportCap, expanded: viewportCap },
       );
-    };
+      return;
+    }
+    const maxCardWidth = Math.min(HEADER_CARD_MAX_WIDTH, viewportCap);
+    const brandW = headerBrandRef.current?.offsetWidth ?? 0;
+    let navW = 0;
+    const navEl = headerNavRef.current;
+    if (navEl) {
+      const children = Array.from(navEl.children) as HTMLElement[];
+      for (const child of children) {
+        const maxAttr = child.dataset.maxWidth ? Number(child.dataset.maxWidth) : Infinity;
+        navW += Math.min(maxAttr, Math.ceil(child.scrollWidth));
+      }
+      if (children.length > 1) {
+        navW += (children.length - 1) * 4;
+      }
+    }
+    const leftNatural = brandW + (navW > 0 ? 25 + navW : 0);
+    const rightW = headerRightRef.current?.offsetWidth ?? 0;
+    const natural = Math.ceil(leftNatural + rightW + 52);
+    const collapsed = Math.min(maxCardWidth, Math.max(360, natural));
+    const expanded = Math.min(maxCardWidth, Math.max(baseExpanded, collapsed));
+    setCardWidths((prev) =>
+      prev && prev.collapsed === collapsed && prev.expanded === expanded
+        ? prev
+        : { collapsed, expanded },
+    );
+  }, []);
 
-    const observer = new ResizeObserver(measure);
-    if (headerLeftRef.current) observer.observe(headerLeftRef.current);
+  useEffect(() => {
+    const observer = new ResizeObserver(measureCardWidths);
+    if (headerBrandRef.current) observer.observe(headerBrandRef.current);
+    if (headerNavRef.current) observer.observe(headerNavRef.current);
     if (headerRightRef.current) observer.observe(headerRightRef.current);
-    window.addEventListener('resize', measure);
+    window.addEventListener('resize', measureCardWidths);
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', measure);
+      window.removeEventListener('resize', measureCardWidths);
     };
-  }, []);
+  }, [measureCardWidths]);
+
+  useEffect(() => {
+    if (isExpanded || lastClosedPanel === null) return;
+    const timer = window.setTimeout(() => {
+      setLastClosedPanel(null);
+      setLastClosedPlace(null);
+      setPanelHeight(0);
+    }, 340);
+    return () => window.clearTimeout(timer);
+  }, [isExpanded, lastClosedPanel]);
 
   useEffect(() => {
     const contentEl = panelContentRef.current;
@@ -283,6 +304,7 @@ export default function Home() {
     loading,
     totalPlacesCount,
     visiblePlacesCount,
+    visiblePlaces,
     streetsOffline,
     showWorld,
     showProvince,
@@ -310,22 +332,41 @@ export default function Home() {
     [resetStreetsError, setBasemapMode],
   );
 
-  const loadStats = useCallback(async () => {
+  const fetchStats = useCallback(async () => {
+    statsAbortRef.current?.abort();
+    const controller = new AbortController();
+    statsAbortRef.current = controller;
     setStatsLoading(true);
+    setStatsError(null);
     try {
       const [nextSummary, nextBreakdown, nextTimeline] = await Promise.all([
-        getJson<Summary>(`${API_URL}/stats/summary`),
-        getJson<StatusBreakdown[]>(`${API_URL}/stats/status-breakdown`),
-        getJson<TimelinePoint[]>(`${API_URL}/stats/timeline`),
+        getJson<Summary>(`${API_URL}/stats/summary`, controller.signal),
+        getJson<StatusBreakdown[]>(`${API_URL}/stats/status-breakdown`, controller.signal),
+        getJson<TimelinePoint[]>(`${API_URL}/stats/timeline`, controller.signal),
       ]);
+      if (controller.signal.aborted) return;
       setSummary(nextSummary);
       setBreakdown(nextBreakdown);
       setTimeline(nextTimeline);
-    } catch (statsError) {
-      setError(statsError instanceof Error ? statsError.message : 'Statistics are unavailable.');
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'AbortError') return;
+      const message = cause instanceof Error ? cause.message : 'Statistics are unavailable.';
+      setStatsError(message);
+      setError(message);
     } finally {
-      setStatsLoading(false);
+      if (!controller.signal.aborted) {
+        setStatsLoading(false);
+      }
+      if (statsAbortRef.current === controller) {
+        statsAbortRef.current = null;
+      }
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      statsAbortRef.current?.abort();
+    };
   }, []);
 
   const toggleSearch = useCallback(() => {
@@ -338,7 +379,7 @@ export default function Home() {
     setShowStats(false);
     setShowAssistant(false);
     setShowFilterBar(true);
-  }, [activePanel, closeActivePanel, setShowStats]);
+  }, [activePanel, closeActivePanel]);
 
   const toggleStats = useCallback(() => {
     setContextMenu(null);
@@ -350,7 +391,8 @@ export default function Home() {
     setShowAssistant(false);
     setShowFilterBar(false);
     setShowStats(true);
-  }, [activePanel, closeActivePanel, setShowStats]);
+    void fetchStats();
+  }, [activePanel, closeActivePanel, fetchStats]);
 
   const toggleAssistant = useCallback(() => {
     setContextMenu(null);
@@ -362,7 +404,7 @@ export default function Home() {
     setShowStats(false);
     setShowFilterBar(false);
     setShowAssistant(true);
-  }, [activePanel, closeActivePanel, setShowStats]);
+  }, [activePanel, closeActivePanel]);
 
   const openAddPlace = useCallback((coords: MapCoords | null = null) => {
     setContextMenu(null);
@@ -370,34 +412,12 @@ export default function Home() {
     setAddingPlace(true);
   }, []);
 
-  useEffect(() => {
-    if (!showStats) return;
-    const controller = new AbortController();
-    Promise.all([
-      getJson<Summary>(`${API_URL}/stats/summary`, controller.signal),
-      getJson<StatusBreakdown[]>(`${API_URL}/stats/status-breakdown`, controller.signal),
-      getJson<TimelinePoint[]>(`${API_URL}/stats/timeline`, controller.signal),
-    ])
-      .then(([nextSummary, nextBreakdown, nextTimeline]) => {
-        setSummary(nextSummary);
-        setBreakdown(nextBreakdown);
-        setTimeline(nextTimeline);
-        setStatsLoadedOnce(true);
-      })
-      .catch((statsError) => {
-        if (statsError instanceof DOMException && statsError.name === 'AbortError') return;
-        setStatsLoadedOnce(true);
-        setError(statsError instanceof Error ? statsError.message : 'Statistics are unavailable.');
-      });
-    return () => controller.abort();
-  }, [showStats]);
-
   const syncAll = useCallback(async () => {
     await refreshData();
     if (showStats) {
-      await loadStats();
+      await fetchStats();
     }
-  }, [refreshData, showStats, loadStats]);
+  }, [refreshData, showStats, fetchStats]);
 
   const toggleFilterStatus = (status: PlaceStatus) => {
     setFilterStatuses((current) =>
@@ -408,6 +428,11 @@ export default function Home() {
   };
 
   const hasActiveFilter = searchQuery.trim().length > 0 || filterStatuses.length > 0;
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(measureCardWidths);
+    return () => window.cancelAnimationFrame(raf);
+  }, [measureCardWidths, level, countryName, provinceName, hasActiveFilter]);
   const targetCardWidth = cardWidths
     ? isExpanded
       ? `${cardWidths.expanded}px`
@@ -421,24 +446,31 @@ export default function Home() {
     >
       <div ref={mapContainer} id="map" className="h-full w-full" />
 
-      {/* Unified top-left floating rounded-rectangle card that expands downward smoothly */}
+      {/* Unified top-left floating rounded-rectangle card that expands smoothly */}
       <div
         data-atlas-panel="true"
         style={targetCardWidth ? { width: targetCardWidth } : undefined}
-        className="fixed top-4 left-4 z-20 w-[calc(100vw-2rem)] md:w-fit max-w-[min(640px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-lg)] backdrop-blur-md transition-[width] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+        className="fixed top-4 left-4 z-20 w-[calc(100vw-2rem)] md:w-fit max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-lg)] backdrop-blur-md transition-[width] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
       >
         <header>
           <div className="flex items-center justify-between gap-3 px-3.5 py-2 md:px-4">
-            <div ref={headerLeftRef} className="flex shrink-0 items-center gap-3">
-              <h1 className="shrink-0 font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-none tracking-[-0.025em] text-[var(--text)]">
+            <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden">
+              <h1
+                ref={headerBrandRef}
+                className="shrink-0 font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-none tracking-[-0.025em] text-[var(--text)]"
+              >
                 Life Atlas
               </h1>
 
-              <span aria-hidden="true" className="hidden md:block h-4 w-px bg-[var(--border)]" />
+              <span
+                aria-hidden="true"
+                className="hidden md:block shrink-0 h-4 w-px bg-[var(--border)]"
+              />
 
               <nav
+                ref={headerNavRef}
                 aria-label="Map level"
-                className="hidden md:flex items-center gap-1 text-[length:var(--text-sm)]"
+                className="hidden md:flex min-w-0 items-center gap-1 overflow-hidden text-[length:var(--text-sm)]"
               >
                 <button
                   type="button"
@@ -450,12 +482,14 @@ export default function Home() {
                 </button>
                 {(countryName || level !== 'country') && (
                   <>
-                    <span className="text-[var(--text-muted)]">/</span>
+                    <span className="shrink-0 text-[var(--text-muted)]">/</span>
                     <button
                       type="button"
+                      data-max-width="140"
+                      title={countryName || 'Region'}
                       onClick={showProvince}
                       disabled={level === 'province'}
-                      className="max-w-[130px] truncate rounded-md px-1.5 py-1 text-[var(--accent)] cursor-pointer disabled:cursor-default disabled:text-[var(--text)] disabled:font-medium hover:bg-[var(--surface-muted)] disabled:hover:bg-transparent transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                      className="min-w-0 max-w-[140px] truncate rounded-md px-1.5 py-1 text-[var(--accent)] cursor-pointer disabled:cursor-default disabled:text-[var(--text)] disabled:font-medium hover:bg-[var(--surface-muted)] disabled:hover:bg-transparent transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                     >
                       {countryName || 'Region'}
                     </button>
@@ -463,8 +497,12 @@ export default function Home() {
                 )}
                 {level === 'place' && provinceName && (
                   <>
-                    <span className="text-[var(--text-muted)]">/</span>
-                    <span className="max-w-[120px] truncate px-1 py-1 font-medium text-[var(--text)]">
+                    <span className="shrink-0 text-[var(--text-muted)]">/</span>
+                    <span
+                      data-max-width="130"
+                      title={provinceName}
+                      className="min-w-0 max-w-[130px] truncate px-1 py-1 font-medium text-[var(--text)]"
+                    >
                       {provinceName}
                     </span>
                   </>
@@ -669,20 +707,53 @@ export default function Home() {
                     </svg>
                   </Button>
                 </div>
+                {hasActiveFilter && visiblePlaces.length > 0 && (
+                  <ul
+                    aria-label="Matching places"
+                    className="w-full max-h-52 overflow-y-auto divide-y divide-[var(--border)] border-t border-[var(--border)] pt-1"
+                  >
+                    {visiblePlaces.slice(0, 20).map((place) => (
+                      <li key={place.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSelectPlace(place);
+                            focusPlace(place);
+                          }}
+                          className="flex w-full items-center justify-between gap-3 py-2 text-left cursor-pointer transition-colors duration-[150ms] hover:text-[var(--accent)]"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <i
+                              aria-hidden="true"
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: getStatusColor(place.status, theme) }}
+                            />
+                            <span className="truncate text-[length:var(--text-sm)] font-medium text-[var(--text)]">
+                              {place.name}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                            {place.province}, {place.country}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </section>
             )}
 
-            {/* Place details dropdown */}
+            {/* Place details dropdown (stable key avoids unmount/height-collapse flash on place switch) */}
             {renderedPanel === 'place' && displayPlace && (
               <div
-                key={`panel-place-${displayPlace.id}`}
+                key="panel-place"
                 aria-hidden={activePanel !== 'place'}
                 inert={activePanel !== 'place'}
                 className="atlas-panel-enter"
               >
                 <PlaceDetailPanel
-                  key={displayPlace.id}
                   placeId={displayPlace.id}
+                  initialPlace={displayPlace}
                   theme={theme}
                   onClose={closeActivePanel}
                   onSelectNearby={(nearbyPlace) => {
@@ -711,7 +782,9 @@ export default function Home() {
                 <StatsPanel
                   open={activePanel === 'stats'}
                   onClose={closeActivePanel}
-                  loading={statsLoading || (showStats && !statsLoadedOnce)}
+                  loading={statsLoading}
+                  error={statsError}
+                  onRetry={() => void fetchStats()}
                   theme={theme}
                   summary={summary}
                   breakdown={breakdown}
@@ -743,7 +816,7 @@ export default function Home() {
 
       {/* Top-right floating status stack (AI highlight banner, loading, errors) */}
       {(highlightedPlaceIds.length > 0 || loading || error) && (
-        <div className="fixed right-4 top-28 md:top-4 z-10 flex flex-col items-end gap-2 max-w-[min(360px,calc(100vw-2rem))]">
+        <div className="fixed right-4 top-28 md:top-4 z-30 flex flex-col items-end gap-2 max-w-[min(360px,calc(100vw-2rem))]">
           {highlightedPlaceIds.length > 0 && (
             <div className="flex items-center gap-3 rounded-xl border border-[var(--accent)] bg-[var(--surface-solid)] px-3.5 py-2 text-[length:var(--text-sm)] text-[var(--text)] shadow-[var(--shadow)]">
               <span className="tabular-nums">

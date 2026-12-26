@@ -246,6 +246,7 @@ export function useAtlasMap({
   const [loading, setLoading] = useState(true);
   const [totalPlacesCount, setTotalPlacesCount] = useState(0);
   const [visiblePlacesCount, setVisiblePlacesCount] = useState(0);
+  const [visiblePlaces, setVisiblePlaces] = useState<Place[]>([]);
   const [streetsFailedMap, setStreetsFailedMap] = useState<Record<MapTheme, boolean>>({
     light: false,
     dark: false,
@@ -544,6 +545,7 @@ export function useAtlasMap({
           nextById.set(place.id, place);
         }
         placesByIdRef.current = nextById;
+        setVisiblePlaces(result.items);
         setVisiblePlacesCount(result.total);
         onErrorRef.current(null);
 
@@ -703,7 +705,7 @@ export function useAtlasMap({
             if (!bounds.isEmpty()) {
               instance.stop();
               instance.fitBounds(bounds, {
-                padding: { top: 88, bottom: 88, left: 64, right: 64 },
+                padding: getCameraPadding(88, 88, 64, 64),
                 maxZoom: 6,
                 duration: 600,
               });
@@ -785,7 +787,12 @@ export function useAtlasMap({
         showProvince();
         applyVisualState(instance);
         const bounds = boundsFor(decorated.features);
-        if (!bounds.isEmpty()) instance.fitBounds(bounds, { padding: 56, maxZoom: 6 });
+        if (!bounds.isEmpty()) {
+          instance.fitBounds(bounds, {
+            padding: getCameraPadding(64, 64, 56, 56),
+            maxZoom: 6,
+          });
+        }
       };
 
       instance.on('error', (event) => {
@@ -958,9 +965,13 @@ export function useAtlasMap({
           const coordinates = feature.geometry.coordinates as [number, number];
           const source = instance.getSource('places') as maplibregl.GeoJSONSource | undefined;
           if (!source) return;
-          void source.getClusterExpansionZoom(Number(clusterId)).then((zoom) => {
-            instance.easeTo({ center: coordinates, zoom });
-          });
+          void source
+            .getClusterExpansionZoom(Number(clusterId))
+            .then((zoom) => {
+              if (disposed || !map.current) return;
+              instance.easeTo({ center: coordinates, zoom });
+            })
+            .catch(() => undefined);
         });
 
         const handlePlaceClick = (event: maplibregl.MapLayerMouseEvent) => {
@@ -1015,7 +1026,7 @@ export function useAtlasMap({
           if (!bounds.isEmpty()) {
             instance.stop();
             instance.fitBounds(bounds, {
-              padding: { top: 96, bottom: 96, left: 72, right: 72 },
+              padding: getCameraPadding(96, 96, 72, 72),
               maxZoom: 11,
               duration: 650,
             });
@@ -1075,6 +1086,9 @@ export function useAtlasMap({
 
         applyVisualState(instance);
         setLoading(false);
+        if (searchQueryRef.current.trim() || filterStatusesRef.current.length > 0) {
+          void fetchVisiblePlaces(instance);
+        }
       });
     }
 
@@ -1094,7 +1108,7 @@ export function useAtlasMap({
       map.current?.remove();
       map.current = null;
     };
-  }, [fetchAtlasMetadata, fetchVisiblePlaces, applyVisualState]);
+  }, [fetchAtlasMetadata, fetchVisiblePlaces, applyVisualState, getCameraPadding]);
 
   useEffect(() => {
     const instance = map.current;
@@ -1222,6 +1236,7 @@ export function useAtlasMap({
     loading,
     totalPlacesCount,
     visiblePlacesCount,
+    visiblePlaces,
     streetsOffline,
     showWorld: () => showWorldRef.current(),
     showProvince: () => showProvinceRef.current(),

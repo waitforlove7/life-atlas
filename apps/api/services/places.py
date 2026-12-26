@@ -141,6 +141,11 @@ async def _load_place_detail_or_404(db: AsyncSession, place_id: UUID) -> Place:
     return place
 
 
+def escape_like(value: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcard characters using backslash."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _parse_bbox(bbox: str) -> tuple[float, float, float, float]:
     parts = bbox.split(",")
     if len(parts) != 4:
@@ -169,7 +174,6 @@ async def create_place(db: AsyncSession, payload: PlaceCreate) -> PlaceResponse:
         location=from_shape(Point(payload.longitude, payload.latitude), srid=4326),
         status=payload.status,
         description=payload.description,
-        cover_image=payload.cover_image,
     )
     db.add(place)
     await db.flush()
@@ -200,11 +204,11 @@ async def list_places(
     if country:
         filters.append(Country.iso_code == country.strip().upper())
     if q and q.strip():
-        pattern = f"%{q.strip()}%"
+        pattern = f"%{escape_like(q.strip())}%"
         filters.append(
-            Place.name.ilike(pattern)
-            | Province.name.ilike(pattern)
-            | Country.name.ilike(pattern)
+            Place.name.ilike(pattern, escape="\\")
+            | Province.name.ilike(pattern, escape="\\")
+            | Country.name.ilike(pattern, escape="\\")
         )
     if ids:
         filters.append(Place.id.in_(ids))
@@ -384,8 +388,6 @@ async def delete_place(db: AsyncSession, place_id: UUID) -> None:
         raise HTTPException(status_code=404, detail="Place not found")
 
     urls_to_delete = {album.image_url for album in place.albums}
-    if place.cover_image:
-        urls_to_delete.add(place.cover_image)
 
     await db.delete(place)
     await db.commit()

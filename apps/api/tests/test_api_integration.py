@@ -114,6 +114,11 @@ async def test_health_and_geo_lookup(client):
         "province_code": "FR-75",
     }
 
+    # Boundary point (on polygon border) matches via ST_Covers.
+    border = await ac.get("/geo/lookup", params={"lng": 2.0, "lat": 48.7})
+    assert border.status_code == 200
+    assert border.json()["province_code"] == "FR-75"
+
     miss = await ac.get("/geo/lookup", params={"lng": -150, "lat": -20})
     assert miss.status_code == 404
 
@@ -227,6 +232,11 @@ async def test_place_crud_validation_bbox_and_stats(client):
     assert by_ids.headers["X-Total-Count"] == "1"
     assert [p["id"] for p in by_ids.json()] == [place_id]
 
+    # Wildcard characters in q are escaped literally (not SQL LIKE match-all).
+    wildcard_q = await ac.get("/places", params={"q": "%"})
+    assert wildcard_q.status_code == 200
+    assert wildcard_q.headers["X-Total-Count"] == "0"
+
     out_box = await ac.get("/places", params={"bbox": "10,10,12,12"})
     assert out_box.status_code == 200
     assert out_box.headers["X-Total-Count"] == "0"
@@ -294,6 +304,23 @@ async def test_album_security_cover_clearing_and_orphan_cleanup(client):
     assert saved_path1 is not None and saved_path1.exists()
     with Image.open(saved_path1) as saved_img:
         assert len(saved_img.getexif()) == 0
+
+    # POST /places cannot inject another place's cover_image to delete it on cleanup.
+    cross_place = await ac.post(
+        "/places",
+        json={
+            "name": "Attacker Place",
+            "longitude": 2.3376,
+            "latitude": 48.8606,
+            "status": "visited",
+            "cover_image": album1["image_url"],
+            "country_name": "France",
+            "country_iso": "FRA",
+            "province_name": "Paris",
+            "province_code": "FR-75",
+        },
+    )
+    assert cross_place.status_code == 422
 
     # Set cover_image, then delete album -> cover_image cleared + file deleted.
     patch_res = await ac.patch(f"/places/{place_id}", json={"cover_image": album1["image_url"]})

@@ -155,6 +155,14 @@ test.describe.serial('Life Atlas end-to-end workflows', () => {
     await page.locator('#map').click({ position: { x: 640, y: 400 } });
     await expect(nav.locator('span').last()).toBeVisible();
 
+    // Verify top-left card widens smoothly without pushing "Add place" outside the card.
+    await page.waitForTimeout(320);
+    const panelBox = await page.locator('[data-atlas-panel="true"]').boundingBox();
+    const addBtnBox = await page.getByRole('button', { name: 'Add place' }).boundingBox();
+    expect(panelBox).toBeTruthy();
+    expect(addBtnBox).toBeTruthy();
+    expect(addBtnBox!.x + addBtnBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width);
+
     // Return to World view via breadcrumb.
     await nav.getByRole('button', { name: 'World' }).click();
     await expect(nav.getByRole('button', { name: 'World' })).toBeDisabled();

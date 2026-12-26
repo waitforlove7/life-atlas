@@ -15,6 +15,8 @@ interface StatsPanelProps {
   open: boolean;
   onClose: () => void;
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   theme: MapTheme;
   summary: Summary | null;
   breakdown: StatusBreakdown[];
@@ -25,6 +27,8 @@ export default function StatsPanel({
   open,
   onClose,
   loading,
+  error = null,
+  onRetry,
   theme,
   summary,
   breakdown,
@@ -61,6 +65,17 @@ export default function StatsPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         {loading && !summary ? (
           <p className="text-[length:var(--text-body)] text-[var(--text-muted)]">Loading statistics...</p>
+        ) : error && !summary ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-[length:var(--text-body)] text-[var(--danger)]">
+              {error}
+            </p>
+            {onRetry && (
+              <Button variant="secondary" size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            )}
+          </div>
         ) : summary ? (
           <div className="space-y-8">
             <section aria-label="Totals">

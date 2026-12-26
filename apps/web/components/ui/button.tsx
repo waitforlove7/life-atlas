@@ -26,7 +26,7 @@ export const buttonVariants = cva(
         navActive:
           'bg-[var(--accent-soft)] text-[var(--accent)] border border-transparent font-semibold',
         danger:
-          'bg-[var(--danger)] text-white hover:opacity-90 border border-transparent',
+          'bg-[var(--danger)] text-[var(--danger-ink)] hover:opacity-90 border border-transparent',
         dangerGhost:
           'bg-[var(--danger-bg)] text-[var(--danger)] hover:opacity-90 border border-transparent',
         outline:

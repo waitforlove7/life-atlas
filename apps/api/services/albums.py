@@ -15,7 +15,7 @@ from models.place import Place
 from schemas.place import AlbumResponse, AlbumUpdate
 
 CHUNK_SIZE = 64 * 1024
-MAX_GIF_FRAMES = 120
+MAX_GIF_FRAMES = 60
 ALLOWED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 FORMAT_MAP = {
     "JPEG": (".jpg", "JPEG"),
@@ -23,6 +23,8 @@ FORMAT_MAP = {
     "WEBP": (".webp", "WEBP"),
     "GIF": (".gif", "GIF"),
 }
+
+Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 
 
 async def _read_upload_bounded(upload: UploadFile, max_bytes: int) -> bytes:
@@ -50,8 +52,7 @@ async def _read_upload_bounded(upload: UploadFile, max_bytes: int) -> bytes:
 
 
 def sanitize_and_reencode_image(raw_bytes: bytes, max_pixels: int) -> tuple[bytes, str]:
-    """Validate image bytes, enforce pixel limit, apply EXIF orientation, and strip metadata."""
-    Image.MAX_IMAGE_PIXELS = max_pixels
+    """Validate image bytes, enforce pixel/frame budgets, apply EXIF orientation, and strip metadata."""
     try:
         with Image.open(BytesIO(raw_bytes)) as probe:
             img_format = (probe.format or "").upper()
@@ -60,7 +61,7 @@ def sanitize_and_reencode_image(raw_bytes: bytes, max_pixels: int) -> tuple[byte
                     status_code=422, detail="Upload a valid JPG, PNG, WEBP, or GIF image"
                 )
             width, height = probe.size
-            if width * height > max_pixels:
+            if width <= 0 or height <= 0 or width * height > max_pixels:
                 raise HTTPException(status_code=422, detail="Image dimensions exceed maximum allowed")
             probe.verify()
 
@@ -71,6 +72,12 @@ def sanitize_and_reencode_image(raw_bytes: bytes, max_pixels: int) -> tuple[byte
                 if image.n_frames > MAX_GIF_FRAMES:
                     raise HTTPException(
                         status_code=422, detail=f"Animated GIF cannot exceed {MAX_GIF_FRAMES} frames"
+                    )
+                width, height = image.size
+                if width * height * image.n_frames > max_pixels:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Animated GIF total frame pixels exceed maximum allowed",
                     )
                 frames: list[Image.Image] = []
                 durations: list[int] = []

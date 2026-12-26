@@ -283,7 +283,32 @@ export const MAP_THEMES: Record<MapTheme, MapThemeColors> = {
 
 export const THEME_STORAGE_KEY = 'atlas-theme';
 export const BASEMAP_STORAGE_KEY = 'atlas-basemap';
-export const STATS_STORAGE_KEY = 'atlas-stats-open';
+
+export interface BoundaryFeature {
+  properties?: Record<string, unknown>;
+}
+
+export interface BoundaryCollection {
+  features: BoundaryFeature[];
+}
+
+let countriesGeoJsonPromise: Promise<BoundaryCollection> | null = null;
+
+/**
+ * Fetch and cache /data/countries.geojson in module memory so dialogs and
+ * assistant controls never re-parse the 2 MB country list on every open.
+ */
+export function getCountriesGeoJson(): Promise<BoundaryCollection> {
+  if (!countriesGeoJsonPromise) {
+    countriesGeoJsonPromise = getJson<BoundaryCollection>('/data/countries.geojson').catch(
+      (cause) => {
+        countriesGeoJsonPromise = null;
+        throw cause;
+      },
+    );
+  }
+  return countriesGeoJsonPromise;
+}
 
 const SAFE_COVER_PATH = /^\/storage\/covers\/[a-f0-9]{32}\.(jpg|jpeg|png|webp|gif)$/;
 
@@ -441,17 +466,6 @@ export function getAiStatus(signal?: AbortSignal): Promise<AiStatus> {
   return getJson<AiStatus>(`${API_URL}/ai/status`, signal);
 }
 
-export function sendAiChat(
-  payload: {
-    message: string;
-    history: AiChatHistoryMessage[];
-    map_context?: AiMapContext;
-  },
-  signal?: AbortSignal,
-): Promise<AiChatResponse> {
-  return sendJson<AiChatResponse>(`${API_URL}/ai/chat`, 'POST', payload, signal);
-}
-
 export async function streamAiChat(
   payload: {
     message: string;
@@ -545,9 +559,9 @@ export async function streamAiChat(
     while (true) {
       const { value, done } = await reader.read();
       if (value) {
-        buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+        buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n');
       } else if (done) {
-        buffer += decoder.decode().replace(/\r\n/g, '\n');
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
       }
 
       let separatorIndex = buffer.indexOf('\n\n');

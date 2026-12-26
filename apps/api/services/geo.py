@@ -21,7 +21,8 @@ async def lookup_location(
                 Province.code.label("province_code"),
             )
             .join(Province.country)
-            .where(Province.geom.is_not(None), func.ST_Contains(Province.geom, point))
+            .where(Province.geom.is_not(None), func.ST_Covers(Province.geom, point))
+            .order_by(Country.iso_code.asc(), Province.code.asc())
             .limit(1)
         )
     ).first()
@@ -36,7 +37,8 @@ async def lookup_location(
     country_row = (
         await db.execute(
             select(Country.name, Country.iso_code)
-            .where(Country.geom.is_not(None), func.ST_Contains(Country.geom, point))
+            .where(Country.geom.is_not(None), func.ST_Covers(Country.geom, point))
+            .order_by(Country.iso_code.asc())
             .limit(1)
         )
     ).first()

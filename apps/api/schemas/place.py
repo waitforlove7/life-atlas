@@ -27,11 +27,12 @@ class PlaceCreate(BaseModel):
     status: PlaceStatus = PlaceStatus.visited
     visits: list[date] = Field(default_factory=list, max_length=100)
     description: str | None = Field(default=None, max_length=5000)
-    cover_image: str | None = Field(default=None, max_length=500)
     country_name: str = Field(..., min_length=1, max_length=100)
     country_iso: str = Field(..., min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     province_name: str = Field(..., min_length=1, max_length=200)
     province_code: str = Field(..., min_length=1, max_length=32)
+
+    model_config = {"extra": "forbid"}
 
     @field_validator("name", "country_name", "province_name", "province_code")
     @classmethod
@@ -40,11 +41,6 @@ class PlaceCreate(BaseModel):
         if not cleaned:
             raise ValueError("Field cannot be blank")
         return cleaned
-
-    @field_validator("cover_image")
-    @classmethod
-    def validate_cover_image(cls, value: str | None) -> str | None:
-        return _validate_cover_url(value)
 
     @field_validator("visits")
     @classmethod

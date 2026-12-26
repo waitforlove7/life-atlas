@@ -14,6 +14,24 @@ from core.config import settings
 
 logger = logging.getLogger(__name__)
 
+_shared_http_client: httpx.AsyncClient | None = None
+
+
+def _get_shared_http_client() -> httpx.AsyncClient:
+    global _shared_http_client
+    if _shared_http_client is None or _shared_http_client.is_closed:
+        _shared_http_client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16)
+        )
+    return _shared_http_client
+
+
+async def close_http_client() -> None:
+    global _shared_http_client
+    if _shared_http_client is not None and not _shared_http_client.is_closed:
+        await _shared_http_client.aclose()
+    _shared_http_client = None
+
 
 class LLMError(RuntimeError):
     """Raised when the upstream LLM request fails or returns an invalid payload."""
@@ -197,14 +215,11 @@ async def chat_completions(
         stream=False,
     )
 
+    client = http_client or _get_shared_http_client()
     try:
-        if http_client is not None:
-            response = await http_client.post(
-                endpoint, headers=headers, json=payload, timeout=resolved_timeout
-            )
-        else:
-            async with httpx.AsyncClient(timeout=resolved_timeout) as client:
-                response = await client.post(endpoint, headers=headers, json=payload)
+        response = await client.post(
+            endpoint, headers=headers, json=payload, timeout=resolved_timeout
+        )
         response.raise_for_status()
     except httpx.TimeoutException as exc:
         logger.warning("LLM request timed out", extra={"path": "/chat/completions"})
@@ -318,11 +333,17 @@ async def stream_chat_completions(
                             if not isinstance(item, dict):
                                 continue
                             raw_idx = item.get("index")
-                            idx = raw_idx if isinstance(raw_idx, int) and raw_idx >= 0 else len(tool_accum)
+                            item_id = item.get("id")
+                            if isinstance(raw_idx, int) and raw_idx >= 0:
+                                idx = raw_idx
+                            elif (not isinstance(item_id, str) or not item_id) and tool_accum:
+                                # Continuation chunk without an explicit index appends to the latest tool call.
+                                idx = max(tool_accum)
+                            else:
+                                idx = len(tool_accum)
                             entry = tool_accum.setdefault(
                                 idx, {"id": "", "name": "", "arguments": []}
                             )
-                            item_id = item.get("id")
                             if isinstance(item_id, str) and item_id:
                                 entry["id"] = item_id
                             fn = item.get("function")
@@ -368,11 +389,6 @@ async def stream_chat_completions(
             )
         )
 
-    if http_client is not None:
-        async for event in _consume(http_client):
-            yield event
-        return
-
-    async with httpx.AsyncClient(timeout=resolved_timeout) as client:
-        async for event in _consume(client):
-            yield event
+    client = http_client or _get_shared_http_client()
+    async for event in _consume(client):
+        yield event

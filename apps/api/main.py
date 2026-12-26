@@ -12,8 +12,9 @@ from sqlalchemy import text
 from core.config import settings
 from core.database import engine
 from core.logging import configure_logging, request_id_var
-from core.storage import get_storage_dir
+from core.storage import get_covers_dir
 from routers import ai, albums, geo, places, stats
+from services import llm as llm_service
 
 configure_logging(settings.log_level)
 logger = logging.getLogger("life_atlas.api")
@@ -23,6 +24,7 @@ logger = logging.getLogger("life_atlas.api")
 async def lifespan(app: FastAPI):
     logger.info("Life Atlas API starting")
     yield
+    await llm_service.close_http_client()
     await engine.dispose()
     logger.info("Life Atlas API stopped")
 
@@ -51,7 +53,7 @@ async def request_context_and_security_headers(request: Request, call_next):
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
-        if request.url.path.startswith("/storage/"):
+        if request.url.path.startswith("/storage/covers/"):
             response.headers["Cache-Control"] = "public, max-age=86400"
         logger.info(
             "HTTP request completed",
@@ -84,7 +86,7 @@ app.include_router(stats.router)
 app.include_router(albums.router)
 app.include_router(geo.router)
 app.include_router(ai.router)
-app.mount("/storage", StaticFiles(directory=get_storage_dir()), name="storage")
+app.mount("/storage/covers", StaticFiles(directory=get_covers_dir()), name="storage-covers")
 
 
 @app.get("/")

@@ -1,4 +1,5 @@
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -14,21 +15,43 @@ class AIStatusResponse(BaseModel):
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(..., min_length=1, max_length=8000)
+    content: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def strip_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("history message content cannot be blank")
+        return cleaned
 
 
 class MapContext(BaseModel):
-    country_iso: str | None = Field(default=None, max_length=3)
-    province_code: str | None = Field(default=None, max_length=32)
-    highlighted_ids: list[str] = Field(default_factory=list, max_length=200)
+    country_iso: str | None = Field(default=None, min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
+    province_code: str | None = Field(
+        default=None, min_length=1, max_length=32, pattern=r"^[A-Za-z0-9._-]+$"
+    )
+    highlighted_ids: list[UUID] = Field(default_factory=list, max_length=200)
 
-    @field_validator("country_iso")
+    @field_validator("country_iso", mode="before")
     @classmethod
-    def normalize_country_iso(cls, value: str | None) -> str | None:
+    def normalize_country_iso(cls, value: object) -> object:
         if value is None:
             return None
-        cleaned = value.strip().upper()
-        return cleaned or None
+        if isinstance(value, str):
+            cleaned = value.strip().upper()
+            return cleaned or None
+        return value
+
+    @field_validator("province_code", mode="before")
+    @classmethod
+    def normalize_province_code(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
 
 
 class ChatRequest(BaseModel):

@@ -34,7 +34,7 @@ def upgrade() -> None:
     # Remove legacy unique(country_id, name) constraint so distinct Natural Earth codes can share a name.
     op.execute("ALTER TABLE provinces DROP CONSTRAINT IF EXISTS provinces_country_id_name_key")
 
-    # Prevent duplicate visits on the same place and date (live DB verified 0 duplicates before adding).
+    # Deduplicate any historical duplicate (place_id, visit_date) rows before adding the unique constraint.
     op.execute(
         """
         DO $$
@@ -42,6 +42,12 @@ def upgrade() -> None:
             IF NOT EXISTS (
                 SELECT 1 FROM pg_constraint WHERE conname = 'uq_visits_place_date'
             ) THEN
+                DELETE FROM visits a
+                USING visits b
+                WHERE a.place_id = b.place_id
+                  AND a.visit_date = b.visit_date
+                  AND (a.created_at > b.created_at OR (a.created_at = b.created_at AND a.id > b.id));
+
                 ALTER TABLE visits
                     ADD CONSTRAINT uq_visits_place_date UNIQUE (place_id, visit_date);
             END IF;

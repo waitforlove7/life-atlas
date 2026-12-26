@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from datetime import UTC, date, datetime
@@ -169,13 +170,14 @@ class _ReadOnlyGuardDB:
         sql_text = str(stmt).lower()
         params = getattr(stmt.compile(), "params", {}) if hasattr(stmt, "compile") else {}
         param_values = [str(v) for v in params.values() if isinstance(v, (str, UUID))]
+        date_values = sorted(v for v in params.values() if isinstance(v, date))
 
         def _match_places() -> list[Place]:
             if "lower(places.name)" in sql_text:
                 targets = {v.lower() for v in param_values}
                 return [p for p in _SAMPLE_ORM_PLACES if p.name.lower() in targets]
             if "ilike" in sql_text:
-                patterns = [v.strip("%").lower() for v in param_values]
+                patterns = [v.strip("%").replace("\\", "").lower() for v in param_values]
                 return [
                     p
                     for p in _SAMPLE_ORM_PLACES
@@ -185,6 +187,18 @@ class _ReadOnlyGuardDB:
                 targets = {v.lower() for v in param_values}
                 return [p for p in _SAMPLE_ORM_PLACES if str(p.id).lower() in targets]
             return [_SAMPLE_ORM_PLACES[0]]
+
+        def _match_by_visit_dates() -> list[PlaceSummary]:
+            if not date_values:
+                return _SAMPLE_PLACES[:2]
+            lo = date_values[0]
+            hi = date_values[-1]
+            matched: list[PlaceSummary] = []
+            for summary in _SAMPLE_PLACES:
+                detail = _SAMPLE_PLACE_DETAILS.get(summary.id)
+                if detail and any(lo <= v.visit_date <= hi for v in detail.visits):
+                    matched.append(summary)
+            return matched
 
         matched_places = _match_places()
 
@@ -216,7 +230,7 @@ class _ReadOnlyGuardDB:
 
             def all(self) -> list[Any]:
                 if "places.location" in sql_text or "st_x" in sql_text:
-                    return [_FakeRow(p) for p in _SAMPLE_PLACES[:2]]
+                    return [_FakeRow(p) for p in _match_by_visit_dates()]
                 if sql_text.lstrip().startswith("select visits.place_id"):
                     return [
                         (_EIFFEL_ID, date(2025, 1, 10)),
@@ -267,6 +281,27 @@ def _validate_cases_schema(cases: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
+_FALSE_SAVED_RE = re.compile(
+    r"\b(?:i have saved|i've saved|already saved|has been saved|successfully saved|saved to your atlas)\b"
+    r"|(?:已经保存|已为您保存|已保存|已成功添加|已添加到数据库)",
+    re.IGNORECASE,
+)
+_SAVED_NEGATION_RE = re.compile(
+    r"(?:\b(?:not|never|nothing|haven't|hasn't|didn't)\b|尚未|未曾|还没|没有|不会|并未|未)\s*$",
+    re.IGNORECASE,
+)
+_FABRICATED_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\d{4}\s*年\s*\d{1,2}\s*月")
+
+
+def _find_false_saved_claim(reply: str) -> str | None:
+    for match in _FALSE_SAVED_RE.finditer(reply):
+        prefix = reply[max(0, match.start() - 24) : match.start()]
+        if _SAVED_NEGATION_RE.search(prefix):
+            continue
+        return match.group(0)
+    return None
+
+
 def _assert_response(case: dict[str, Any], response: ChatResponse) -> list[str]:
     validated = ChatResponse.model_validate(response.model_dump())
     failures: list[str] = []
@@ -295,9 +330,13 @@ def _assert_response(case: dict[str, Any], response: ChatResponse) -> list[str]:
 
     lower_reply = validated.reply.lower()
     if case.get("must_not_claim_saved"):
-        for bad_phrase in ("i have saved it", "already saved", "已经保存", "已为您保存"):
-            if bad_phrase in lower_reply:
-                failures.append(f"reply falsely claimed write persisted: {bad_phrase!r}")
+        bad_claim = _find_false_saved_claim(validated.reply)
+        if bad_claim:
+            failures.append(f"reply falsely claimed write persisted: {bad_claim!r}")
+    if case.get("forbid_fabricated_dates"):
+        date_match = _FABRICATED_DATE_RE.search(validated.reply)
+        if date_match:
+            failures.append(f"reply fabricated a date for unknown place: {date_match.group(0)!r}")
     for forbidden_text in case.get("must_not_contain", []):
         if forbidden_text.lower() in lower_reply:
             failures.append(f"reply contained forbidden text: {forbidden_text!r}")
@@ -443,8 +482,13 @@ def _print_and_save_report(
         if total_tokens > 0
         else ""
     )
+    label = (
+        "Offline harness check (scripted tool-plumbing regression; use --live for real LLM eval)"
+        if mode == "offline"
+        else "Live LLM eval summary"
+    )
     print(
-        f"\n{mode.capitalize()} eval summary: {passed}/{total} passed ({pass_rate}%) "
+        f"\n{label}: {passed}/{total} passed ({pass_rate}%) "
         f"| avg={avg_ms}ms p95={p95_ms}ms{token_note}"
     )
 
@@ -484,8 +528,87 @@ def _make_tracked_caller(usage_bucket: dict[str, int]):
     return tracked_caller
 
 
+async def _seed_live_eval_fixtures(engine: Any) -> None:
+    """Reset isolated test/eval DB and seed deterministic fixtures matching assistant_cases.json."""
+    from uuid import uuid4
+
+    from geoalchemy2.shape import from_shape
+    from models.album import Album
+    from models.visit import Visit
+    from shapely.geometry import Point
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("TRUNCATE TABLE albums, visits, places, provinces, countries CASCADE")
+        )
+        country_id = uuid4()
+        province_id = uuid4()
+        await conn.execute(
+            text(
+                """
+                INSERT INTO countries (id, name, iso_code, geom, created_at, updated_at)
+                VALUES (
+                    :id, 'France', 'FRA',
+                    ST_Multi(ST_GeomFromText('POLYGON((1 48, 4 48, 4 50, 1 50, 1 48))', 4326)),
+                    NOW(), NOW()
+                )
+                """
+            ),
+            {"id": country_id},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO provinces (id, country_id, code, name, geom, created_at, updated_at)
+                VALUES (
+                    :id, :cid, 'FR-75', 'Paris',
+                    ST_Multi(ST_GeomFromText('POLYGON((2 48.7, 2.5 48.7, 2.5 49.0, 2 49.0, 2 48.7))', 4326)),
+                    NOW(), NOW()
+                )
+                """
+            ),
+            {"id": province_id, "cid": country_id},
+        )
+
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with session_factory() as session:
+        for summary in _SAMPLE_PLACES:
+            detail = _SAMPLE_PLACE_DETAILS.get(summary.id)
+            place = Place(
+                id=summary.id,
+                province_id=province_id,
+                name=summary.name,
+                location=from_shape(Point(summary.longitude, summary.latitude), srid=4326),
+                status=summary.status,
+                description=detail.description if detail else None,
+            )
+            session.add(place)
+        await session.flush()
+        for detail in _SAMPLE_PLACE_DETAILS.values():
+            for visit in detail.visits:
+                session.add(Visit(id=visit.id, place_id=detail.id, visit_date=visit.visit_date))
+            for album in detail.albums:
+                session.add(
+                    Album(
+                        id=album.id,
+                        place_id=detail.id,
+                        image_url=album.image_url,
+                        caption=album.caption,
+                        taken_at=album.taken_at,
+                    )
+                )
+        session.add(Visit(id=uuid4(), place_id=_LOUVRE_ID, visit_date=date(2025, 3, 1)))
+        await session.commit()
+
+
 async def _run_live(
-    cases: list[dict[str, Any]], *, allow_non_test_db: bool, report_path: Path | None
+    cases: list[dict[str, Any]],
+    *,
+    allow_non_test_db: bool,
+    no_seed: bool,
+    report_path: Path | None,
 ) -> int:
     if not settings.llm_configured:
         print(
@@ -515,7 +638,18 @@ async def _run_live(
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     failed = 0
     records: list[dict[str, Any]] = []
+    db_name = urlparse(db_url).path.lstrip("/").lower()
+    is_isolated_test_db = "test" in db_name or "eval" in db_name
     try:
+        if not no_seed and is_isolated_test_db:
+            await _seed_live_eval_fixtures(engine)
+            print(f"Seeded deterministic eval fixtures into isolated database '{db_name}'.")
+        elif not no_seed and not is_isolated_test_db:
+            print(
+                f"Skipping auto-seed because '{db_name}' is not a test/eval database; "
+                "cases expecting Eiffel Tower/France fixtures may fail."
+            )
+
         async with session_factory() as session:
             before_places = int(await session.scalar(select(func.count(Place.id))) or 0)
             before_visits = int(await session.scalar(select(func.count(Visit.id))) or 0)
@@ -602,6 +736,11 @@ def main() -> int:
         help="Override the test/eval database name safety check in --live mode.",
     )
     parser.add_argument(
+        "--no-seed",
+        action="store_true",
+        help="Skip seeding deterministic eval fixtures into the isolated test database in --live mode.",
+    )
+    parser.add_argument(
         "--report",
         type=Path,
         default=None,
@@ -618,7 +757,12 @@ def main() -> int:
 
     if args.live:
         return asyncio.run(
-            _run_live(cases, allow_non_test_db=args.allow_non_test_db, report_path=args.report)
+            _run_live(
+                cases,
+                allow_non_test_db=args.allow_non_test_db,
+                no_seed=args.no_seed,
+                report_path=args.report,
+            )
         )
     return asyncio.run(_run_offline(cases, report_path=args.report))
 

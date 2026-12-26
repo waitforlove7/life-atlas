@@ -2,15 +2,15 @@
 
 [中文文档](README.md) | [Architecture](docs/architecture.md)
 
-Life Atlas is a personal travel and life map built with Next.js, FastAPI, and PostgreSQL/PostGIS. It combines an Editorial Atlas interface, offline-first hybrid maps with WebGL clustering, PostGIS spatial queries (`ST_Contains`, `bbox`, `ST_DWithin`), hardened photo uploads, and a **Human-in-the-Loop AI Footprint Assistant**.
+Life Atlas is a personal travel and life map built with Next.js, FastAPI, and PostgreSQL/PostGIS. It combines an Editorial Atlas interface, offline-first hybrid maps with WebGL clustering, PostGIS spatial queries (`ST_Covers`, `bbox`, `ST_DWithin`), hardened photo uploads, and a **Human-in-the-Loop AI Footprint Assistant**.
 
 ## Features
 
 - **Editorial Atlas UI**: Light archival parchment and dark midnight-ink themes built with Tailwind v4 and accessible primitives, offline graticule vector map with optional keyless Carto street tiles
 - **WebGL clustering and server-side filtering**: Places stay visible at all zoom levels with right-click map place creation, backend `GET /places?q=&status=&bbox=` queries, hover tooltips, and AI-driven map highlighting
-- **PostGIS spatial engine**: `ST_Contains` region lookup, `bbox` viewport queries, and `ST_DWithin` radius search backed by `GIST` indexes
-- **AI Footprint Assistant (EN / ZH + SSE streaming)**: OpenAI-compatible adapter (DeepSeek, Qwen, Gemini OpenAI endpoint, OpenAI, or Ollama) with 8 typed tools (including `get_place_detail` and `<untrusted_user_data>` prompt-injection isolation) and **zero direct DB writes**. Supports SSE streaming with live tool progress and editable HITL confirmation cards
-- **Hardened media pipeline**: Chunked 10 MB upload cap (`413`), Pillow decoding, EXIF/GPS stripping, atomic cover clearing, and orphan cleanup on delete
+- **PostGIS spatial engine**: `ST_Covers` region lookup (including border points), `bbox` viewport queries, and `ST_DWithin` radius search backed by a functional `(location::geography)` `GIST` index (`0.057 ms` on 5,000 rows)
+- **AI Footprint Assistant (EN / ZH + SSE streaming)**: OpenAI-compatible adapter (DeepSeek, Qwen, Gemini OpenAI endpoint, OpenAI, or Ollama) with 8 typed tools, `<untrusted_user_data>` + UUID-validated `MapContext` isolation, per-step DB transaction release, and **zero direct DB writes**. Supports SSE streaming with live tool progress and editable HITL confirmation cards
+- **Hardened media pipeline**: Chunked 10 MB upload cap (`413`), Pillow decoding, animated GIF total-pixel bomb guard, EXIF/GPS stripping, atomic cover clearing, and `/storage/covers`-only static serving
 - **Statistics and timeline**: Multiple visit dates, gap-filled monthly cumulative trend, and summary counts
 
 ## Quick Start (Docker Compose)
@@ -25,7 +25,7 @@ docker compose up -d --build
 - Frontend: http://localhost:3000
 - API: http://localhost:8000 (`/health`, `/ready`, `/docs`)
 
-PostgreSQL binds to `127.0.0.1:5432` by default. See [docs/architecture.md](docs/architecture.md) for the planned multi-user auth architecture.
+PostgreSQL (`5432`), API (`8000`), and Web (`3000`) bind to `127.0.0.1` by default. Local frontend development requires **Node.js >= 22**. See [docs/architecture.md](docs/architecture.md) for the planned multi-user auth architecture.
 
 ## Local Development
 

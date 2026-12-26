@@ -2,15 +2,15 @@
 
 [English Documentation](README.en.md) | [架构说明](docs/architecture.md)
 
-Life Atlas 是一个基于 Next.js、FastAPI 与 PostgreSQL/PostGIS 的个人旅行与生活地图，支持全球国家/省州下钻、WebGL 聚类与混合底图、PostGIS 空间检索（`ST_Contains` / `bbox` / `ST_DWithin`），以及采用 **Human-in-the-Loop（二次确认卡片）** 模式的 AI 足迹助手。
+Life Atlas 是一个基于 Next.js、FastAPI 与 PostgreSQL/PostGIS 的个人旅行与生活地图，支持全球国家/省州下钻、WebGL 聚类与混合底图、PostGIS 空间检索（`ST_Covers` / `bbox` / `ST_DWithin`），以及采用 **Human-in-the-Loop（二次确认卡片）** 模式的 AI 足迹助手。
 
 ## 主要功能
 
 - **Editorial Atlas 界面**：浅色暖纸 / 深色午夜墨蓝双主题，Tailwind v4 + 无障碍组件，离线优先矢量底图 + 可选 Carto 街道底图切换，经纬网与悬停提示
 - **WebGL 聚类与服务端筛选**：全缩放层级聚类标记、右键地图拾点建点、后端 `GET /places?q=&status=&bbox=` 联动查询与 AI 地图高亮圈选
-- **PostGIS 空间能力**：`ST_Contains` 坐标反查归属、`bbox` 视口查询、`ST_DWithin` 地理半径邻近检索（`GIST` 索引）
-- **AI 足迹助手（中英双语 + SSE 流式）**：OpenAI 兼容协议（支持 DeepSeek、通义、Gemini 兼容端点、OpenAI、Ollama）；8 个强类型后端工具（含 `get_place_detail` 与 `<untrusted_user_data>` 提示注入隔离），**零直接写库**——新增地点/访问记录仅生成可编辑确认卡，点击确认后才走校验接口落库；支持 SSE 流式输出、实时工具进度展示、无 Key 优雅降级与旅行总结
-- **安全媒体管线**：分块流式限流（超 10MB 返回 `413`）、Pillow 真实解码校验、自动剥离 EXIF/GPS、删图同步清封面、删地点清理磁盘文件
+- **PostGIS 空间能力**：`ST_Covers` 坐标反查归属（兼容边界点）、`bbox` 视口查询与 `ST_DWithin` 地理半径邻近检索（`(location::geography)` 函数 `GIST` 索引，5,000 行实测 `0.057 ms`）
+- **AI 足迹助手（中英双语 + SSE 流式）**：OpenAI 兼容协议（支持 DeepSeek、通义、Gemini 兼容端点、OpenAI、Ollama）；8 个强类型后端工具（含 `get_place_detail`、全字段 `<untrusted_user_data>` 与 `MapContext` UUID 隔离、工具间事务释放防连接池占满），**零直接写库**——新增地点/访问记录仅生成可编辑确认卡，点击确认后才走校验接口落库；支持 SSE 流式输出、实时工具进度展示、无 Key 优雅降级与旅行总结
+- **安全媒体管线**：分块流式限流（超 10MB 返回 `413`）、Pillow 真实解码校验、动图总像素预算防 OOM、自动剥离 EXIF/GPS、删图同步清封面、`POST /places` 禁止注入外部 `cover_image`、仅挂载 `/storage/covers`
 - **访问时间线与统计**：多次访问日期记录、空月份补零的 $O(n)$ 累计曲线、汇总卡片与状态分布
 
 ## 快速启动（Docker Compose）
@@ -26,7 +26,7 @@ docker compose up -d --build
 - 前端：http://localhost:3000
 - API：http://localhost:8000（`/health`、`/ready`、`/docs`）
 
-> PostgreSQL 默认仅绑定 `127.0.0.1:5432`。多用户鉴权演进方案见 [docs/architecture.md](docs/architecture.md)。
+> PostgreSQL（`5432`）、API（`8000`）与 Web（`3000`）默认仅绑定 `127.0.0.1`。前端本地开发需要 **Node.js >= 22**。多用户鉴权演进方案见 [docs/architecture.md](docs/architecture.md)。
 
 ## 本地开发
 
@@ -68,7 +68,7 @@ npm run dev
 # 边界数据不变量校验
 apps/api/venv/Scripts/python.exe -m unittest discover -s scripts/tests -v
 
-# AI 助手最小评测集（默认离线校验工具路由与 Schema；加 --live 对接真实 LLM）
+# AI 助手评测脚本（默认离线脚本回归，验证工具编排与 Schema；加 --live 对接真实 LLM 并在隔离测试库自动播种）
 apps/api/venv/Scripts/python.exe scripts/eval_assistant.py
 
 # 后端 lint 与测试（设置 TEST_DATABASE_URL 运行真实 PostGIS 集成测试）

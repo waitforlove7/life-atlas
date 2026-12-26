@@ -72,6 +72,49 @@ def _round_coords(coords: Any, precision: int) -> Any:
     return coords
 
 
+def _extract_polygonal(geom: Any) -> Any:
+    from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
+
+    if isinstance(geom, (Polygon, MultiPolygon)):
+        return geom
+    if isinstance(geom, GeometryCollection):
+        polys: list[Polygon] = []
+        for part in geom.geoms:
+            if isinstance(part, Polygon):
+                polys.append(part)
+            elif isinstance(part, MultiPolygon):
+                polys.extend(part.geoms)
+        if len(polys) == 1:
+            return polys[0]
+        if polys:
+            return MultiPolygon(polys)
+    return geom
+
+
+def ensure_valid_geometry(geometry: dict[str, Any], precision: int | None = None) -> dict[str, Any]:
+    from shapely.geometry import mapping, shape
+    from shapely.validation import make_valid
+
+    geom = shape(geometry)
+    if not geom.is_valid:
+        repaired = _extract_polygonal(make_valid(geom))
+        if not repaired.is_empty:
+            geom = repaired
+    result: dict[str, Any] = mapping(geom)
+    if precision is not None and "coordinates" in result:
+        rounded = {
+            "type": result["type"],
+            "coordinates": _round_coords(result["coordinates"], precision),
+        }
+        rounded_geom = shape(rounded)
+        if rounded_geom.is_valid:
+            return rounded
+        repaired = _extract_polygonal(make_valid(rounded_geom))
+        if not repaired.is_empty and repaired.is_valid:
+            return mapping(repaired)
+    return result
+
+
 def simplify_geometry(geometry: dict[str, Any], tolerance: float, precision: int | None = None) -> dict[str, Any]:
     result = geometry
     if tolerance > 0:
@@ -81,12 +124,7 @@ def simplify_geometry(geometry: dict[str, Any], tolerance: float, precision: int
         simplified = geom.simplify(tolerance, preserve_topology=True)
         if not simplified.is_empty:
             result = mapping(simplified)
-    if precision is not None and "coordinates" in result:
-        result = {
-            "type": result["type"],
-            "coordinates": _round_coords(result["coordinates"], precision),
-        }
-    return result
+    return ensure_valid_geometry(result, precision)
 
 
 def _geometry_area(geometry: dict[str, Any]) -> float:
@@ -94,7 +132,7 @@ def _geometry_area(geometry: dict[str, Any]) -> float:
         from shapely.geometry import shape
 
         return float(shape(geometry).area)
-    except Exception:
+    except (ImportError, KeyError, TypeError, ValueError):
         return 0.0
 
 
@@ -202,12 +240,18 @@ def normalize_admin1(
 
 
 def validate_normalized(countries: dict[str, Any], admin1: dict[str, list[dict[str, Any]]]) -> None:
+    from shapely.geometry import shape
+
     country_isos = [f["properties"]["iso_code"] for f in countries["features"]]
     if len(country_isos) != len(set(country_isos)):
         raise ValueError("Duplicate country iso_code detected")
     for required in ("FRA", "NOR", "CHN", "USA", "GBR", "JPN", "SGP"):
         if required not in country_isos:
             raise ValueError(f"Required country missing: {required}")
+    for feature in countries["features"]:
+        iso_code = feature["properties"]["iso_code"]
+        if not shape(feature["geometry"]).is_valid:
+            raise ValueError(f"Invalid country geometry detected for {iso_code}")
     for iso_code, features in admin1.items():
         codes = [f["properties"]["code"] for f in features]
         if len(codes) != len(set(codes)):
@@ -215,6 +259,11 @@ def validate_normalized(countries: dict[str, Any], admin1: dict[str, list[dict[s
         for code in codes:
             if not code or len(code) > MAX_PROVINCE_CODE_LEN:
                 raise ValueError(f"Invalid province code {code!r} in {iso_code}")
+        for feature in features:
+            if not shape(feature["geometry"]).is_valid:
+                raise ValueError(
+                    f"Invalid province geometry detected in {iso_code}:{feature['properties']['code']}"
+                )
 
 
 def write_json(path: Path, data: object) -> None:

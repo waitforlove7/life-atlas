@@ -19,6 +19,7 @@ import {
   type GeoLookupResult,
   type MapTheme,
   type NearbyPlaceSummary,
+  type Place,
   type PlaceDetail,
   type PlaceStatus,
   type Visit,
@@ -42,6 +43,7 @@ const fromPlace = (place: PlaceDetail): FormValues => ({
 
 export default function PlaceDetailPanel({
   placeId,
+  initialPlace,
   theme,
   onClose,
   onSelectNearby,
@@ -49,6 +51,7 @@ export default function PlaceDetailPanel({
   onDeleted,
 }: {
   placeId: string;
+  initialPlace?: Place | null;
   theme: MapTheme;
   onClose: () => void;
   onSelectNearby: (place: NearbyPlaceSummary) => void;
@@ -56,6 +59,7 @@ export default function PlaceDetailPanel({
   onDeleted: () => void;
 }) {
   const imageInput = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [values, setValues] = useState<FormValues | null>(null);
   const [nearby, setNearby] = useState<NearbyPlaceSummary[]>([]);
@@ -66,9 +70,13 @@ export default function PlaceDetailPanel({
   const [confirmDeletePlace, setConfirmDeletePlace] = useState(false);
   const [confirmDeleteAlbumId, setConfirmDeleteAlbumId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [regionNotice, setRegionNotice] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [captionDraft, setCaptionDraft] = useState('');
   const [takenAtDraft, setTakenAtDraft] = useState('');
+
+  // True while switching between places in-place so we keep the current layout height with zero flash.
+  const isSwitching = place !== null && place.id !== placeId;
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -84,23 +92,31 @@ export default function PlaceDetailPanel({
     const controller = new AbortController();
     getJson<PlaceDetail>(`${API_URL}/places/${placeId}`, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return null;
         setPlace(data);
         setValues(fromPlace(data));
+        setConfirmDeletePlace(false);
+        setConfirmDeleteAlbumId(null);
+        setEditingId(null);
+        setNewVisitDate('');
+        setError(null);
+        setRegionNotice(null);
+        setLoading(false);
+        if (imageInput.current) imageInput.current.value = '';
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
         return findNearbyPlaces(
           { lng: data.longitude, lat: data.latitude, radiusKm: 100, limit: 8 },
           controller.signal,
         ).catch(() => [] as NearbyPlaceSummary[]);
       })
       .then((nearbyList) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !nearbyList) return;
         setNearby(nearbyList.filter((item) => item.id !== placeId).slice(0, 6));
       })
       .catch((cause) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
         setError(cause instanceof Error ? cause.message : 'Unable to load place details.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setLoading(false);
       });
     return () => controller.abort();
   }, [placeId]);
@@ -144,7 +160,7 @@ export default function PlaceDetailPanel({
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!values || !place) return;
+    if (!values || !place || isSwitching) return;
     if (!values.name.trim()) return setError('Place name is required.');
     if (!values.longitude.trim() || !values.latitude.trim()) {
       return setError('Coordinates are required.');
@@ -163,6 +179,7 @@ export default function PlaceDetailPanel({
     }
     setSaving(true);
     setError(null);
+    setRegionNotice(null);
     try {
       const coordsChanged = longitude !== place.longitude || latitude !== place.latitude;
       const patchBody: Record<string, unknown> = {
@@ -172,24 +189,27 @@ export default function PlaceDetailPanel({
         status: values.status,
         description: values.description.trim() || null,
       };
+      let lookupFallbackNote: string | null = null;
       if (coordsChanged) {
         try {
           const matched = await getJson<GeoLookupResult>(
             `${API_URL}/geo/lookup?lng=${encodeURIComponent(longitude)}&lat=${encodeURIComponent(latitude)}`,
           );
-          if (matched.country_iso && matched.province_code && matched.province_name) {
+          if (matched.country_iso) {
             patchBody.country_name = matched.country_name;
             patchBody.country_iso = matched.country_iso;
-            patchBody.province_name = matched.province_name;
-            patchBody.province_code = matched.province_code;
+            patchBody.province_name = matched.province_name || matched.country_name;
+            patchBody.province_code = matched.province_code || `${matched.country_iso}-00`;
           }
         } catch {
-          // Keep existing region if coordinates fall outside polygon boundaries.
+          lookupFallbackNote =
+            'Coordinates saved, but they fell outside land boundaries—existing country and province were kept.';
         }
       }
       const updated = await sendJson<PlaceDetail>(`${API_URL}/places/${placeId}`, 'PATCH', patchBody);
       setPlace(updated);
       setValues(fromPlace(updated));
+      setRegionNotice(lookupFallbackNote);
       if (coordsChanged) {
         const nearbyList = await findNearbyPlaces({
           lng: updated.longitude,
@@ -208,6 +228,7 @@ export default function PlaceDetailPanel({
   }
 
   async function removePlace() {
+    if (isSwitching) return;
     setSaving(true);
     setError(null);
     try {
@@ -291,22 +312,49 @@ export default function PlaceDetailPanel({
   }
 
   if (loading && !place) {
+    const previewStatusColor = initialPlace
+      ? getStatusColor(initialPlace.status, theme)
+      : undefined;
     return (
       <section
         role="dialog"
         aria-label="Place details"
         className="flex flex-col max-h-[min(74vh,calc(100dvh-196px))] md:max-h-[min(74vh,calc(100dvh-156px))]"
       >
-        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
-          <span className="text-[length:var(--text-body)] text-[var(--text-muted)]">
-            Loading place details...
-          </span>
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border)] px-5 py-3.5">
+          {initialPlace ? (
+            <div className="min-w-0">
+              <h2 className="font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)] break-words">
+                {initialPlace.name}
+              </h2>
+              <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                <span>
+                  {initialPlace.province}, {initialPlace.country}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[var(--text)] font-medium">
+                  <i
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{ backgroundColor: previewStatusColor }}
+                  />
+                  {PLACE_STATUS_LABELS[initialPlace.status] ?? initialPlace.status}
+                </span>
+              </p>
+            </div>
+          ) : (
+            <span className="text-[length:var(--text-body)] text-[var(--text-muted)]">
+              Loading place details...
+            </span>
+          )}
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close panel">
             <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
             </svg>
           </Button>
         </header>
+        <div className="px-5 py-6 text-[length:var(--text-sm)] text-[var(--text-muted)]">
+          Loading place details...
+        </div>
       </section>
     );
   }
@@ -342,7 +390,11 @@ export default function PlaceDetailPanel({
       className="flex flex-col max-h-[min(74vh,calc(100dvh-196px))] md:max-h-[min(74vh,calc(100dvh-156px))]"
     >
       <header className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border)] px-5 py-3.5">
-        <div className="min-w-0">
+        <div
+          className={`min-w-0 transition-opacity duration-[160ms] ${
+            isSwitching ? 'opacity-65' : 'opacity-100'
+          }`}
+        >
           <h2 className="font-[family-name:var(--font-display)] text-[1.3125rem] font-semibold leading-tight tracking-[-0.02em] text-[var(--text)] break-words">
             {place.name}
           </h2>
@@ -367,7 +419,12 @@ export default function PlaceDetailPanel({
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-5">
+      <div
+        ref={scrollContainerRef}
+        className={`min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-5 transition-opacity duration-[160ms] ${
+          isSwitching ? 'opacity-60 pointer-events-none' : 'opacity-100'
+        }`}
+      >
         {coverSrc && (
           <div className="relative h-48 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]">
             <Image src={coverSrc} alt={`${place.name} cover`} fill unoptimized sizes="460px" className="object-cover" />
@@ -437,6 +494,12 @@ export default function PlaceDetailPanel({
             />
           </FieldLabel>
 
+          {regionNotice && (
+            <p role="status" className="text-[length:var(--text-sm)] text-[var(--text-muted)]">
+              {regionNotice}
+            </p>
+          )}
+
           {error && (
             <p role="alert" className="text-[length:var(--text-sm)] text-[var(--danger)]">
               {error}
@@ -444,18 +507,22 @@ export default function PlaceDetailPanel({
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving || isSwitching}>
               {saving ? 'Saving...' : 'Save changes'}
             </Button>
             {confirmDeletePlace ? (
               <>
-                <Button variant="danger" onClick={() => void removePlace()} disabled={saving}>
+                <Button
+                  variant="danger"
+                  onClick={() => void removePlace()}
+                  disabled={saving || isSwitching}
+                >
                   Confirm delete
                 </Button>
                 <Button
                   variant="ghost"
                   onClick={() => setConfirmDeletePlace(false)}
-                  disabled={saving}
+                  disabled={saving || isSwitching}
                 >
                   Cancel
                 </Button>
@@ -464,7 +531,7 @@ export default function PlaceDetailPanel({
               <Button
                 variant="dangerGhost"
                 onClick={() => setConfirmDeletePlace(true)}
-                disabled={saving}
+                disabled={saving || isSwitching}
               >
                 Delete place
               </Button>
@@ -606,13 +673,22 @@ export default function PlaceDetailPanel({
                           Edit
                         </Button>
                         {confirmDeleteAlbumId === album.id ? (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            onClick={() => void deleteImage(album.id)}
-                          >
-                            Confirm
-                          </Button>
+                          <>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => void deleteImage(album.id)}
+                            >
+                              Confirm
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConfirmDeleteAlbumId(null)}
+                            >
+                              Cancel
+                            </Button>
+                          </>
                         ) : (
                           <Button
                             variant="ghost"

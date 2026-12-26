@@ -8,9 +8,12 @@ import {
   API_URL,
   MAX_IMAGE_BYTES,
   PLACE_STATUS_OPTIONS,
+  getCountriesGeoJson,
   getJson,
   sendJson,
   uploadPlaceImage,
+  type BoundaryCollection,
+  type BoundaryFeature,
   type GeoLookupResult,
   type MapCoords,
   type PlaceDetail,
@@ -27,13 +30,8 @@ interface FormValues {
   description: string;
 }
 
-interface BoundaryFeature {
-  properties?: Record<string, unknown>;
-}
-
-interface BoundaryCollection {
-  features: BoundaryFeature[];
-}
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export default function AddPlaceDialog({
   initialSelection,
@@ -70,6 +68,7 @@ export default function AddPlaceDialog({
   const coverUploadedRef = useRef(false);
   const uploadedAlbumIndexesRef = useRef<Set<number>>(new Set());
   const lookupSeqRef = useRef(0);
+  const dialogRef = useRef<HTMLElement>(null);
 
   const update = <K extends keyof FormValues>(key: K, value: FormValues[K]) =>
     setValues((current) => ({ ...current, [key]: value }));
@@ -130,13 +129,13 @@ export default function AddPlaceDialog({
             provinceCode: matched.province_code,
           });
         } else {
+          // Territories without ADM1 subdivisions remain usable with a synthetic country-level code.
           setSelection({
             country: matched.country_name,
             countryIso: matched.country_iso,
-            province: '',
-            provinceCode: '',
+            province: matched.country_name,
+            provinceCode: `${matched.country_iso}-00`,
           });
-          setError('Country matched via PostGIS, but no province matched. Choose a province manually.');
         }
       } catch (cause) {
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
@@ -164,19 +163,39 @@ export default function AddPlaceDialog({
   }, [createdPlaceId, onClose, onSaved]);
 
   useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         handleDismiss();
+        return;
+      }
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      previouslyFocused?.focus?.();
+    };
   }, [handleDismiss]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void getJson<BoundaryCollection>('/data/countries.geojson', controller.signal)
+    void getCountriesGeoJson()
       .then(async (data) => {
         if (controller.signal.aborted) return;
         setCountries(
@@ -215,17 +234,32 @@ export default function AddPlaceDialog({
       setProvinces([]);
       return;
     }
+    const countryName = String(country.properties?.name || countryIso);
     setError(null);
     setSelection({
-      country: String(country.properties?.name || countryIso),
+      country: countryName,
       countryIso,
       province: '',
       provinceCode: '',
     });
     try {
-      await loadProvinces(countryIso);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'This country has no first-level boundary data.');
+      const loaded = await loadProvinces(countryIso);
+      if (loaded.length === 0) {
+        setSelection({
+          country: countryName,
+          countryIso,
+          province: countryName,
+          provinceCode: `${countryIso}-00`,
+        });
+      }
+    } catch {
+      // Uninhabited/special territories without ADM1 files fall back to country-level code.
+      setSelection({
+        country: countryName,
+        countryIso,
+        province: countryName,
+        provinceCode: `${countryIso}-00`,
+      });
     }
   }
 
@@ -324,6 +358,7 @@ export default function AddPlaceDialog({
       }}
     >
       <section
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-place-title"
@@ -431,7 +466,11 @@ export default function AddPlaceDialog({
                 onChange={(event) => chooseProvince(event.target.value)}
                 disabled={!selection?.countryIso || provinces.length === 0 || Boolean(createdPlaceId)}
               >
-                <option value="">Choose province</option>
+                <option value="">
+                  {selection?.countryIso && provinces.length === 0
+                    ? selection.country || 'Territory level'
+                    : 'Choose province'}
+                </option>
                 {provinces.map((province) => (
                   <option
                     key={String(province.properties?.code)}

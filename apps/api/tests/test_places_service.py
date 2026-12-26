@@ -10,7 +10,7 @@ from core.storage import resolve_cover_path
 from models.place import PlaceStatus
 from schemas.place import AlbumUpdate, PlaceCreate, PlaceUpdate
 from services.albums import sanitize_and_reencode_image
-from services.places import _parse_bbox, status_lights_map
+from services.places import _parse_bbox, escape_like, status_lights_map
 from services.stats import _fill_month_gaps
 
 
@@ -46,7 +46,7 @@ def test_place_create_accepts_stable_codes_and_dedupes_visits():
     assert len(place.visits) == 2
 
 
-def test_place_create_rejects_invalid_country_code_and_cover_url():
+def test_place_create_rejects_invalid_country_code_and_cover_image():
     with pytest.raises(ValidationError):
         PlaceCreate(
             name="Invalid",
@@ -57,18 +57,21 @@ def test_place_create_rejects_invalid_country_code_and_cover_url():
             province_name="Invalid",
             province_code="INVALID-1",
         )
+    # cover_image cannot be injected during PlaceCreate (must be uploaded & patched after creation).
+    with pytest.raises(ValidationError):
+        PlaceCreate(
+            name="Injected cover",
+            longitude=0,
+            latitude=0,
+            country_name="Singapore",
+            country_iso="SGP",
+            province_name="Central",
+            province_code="SG-01",
+            cover_image="/storage/covers/0123456789abcdef0123456789abcdef.jpg",  # type: ignore[call-arg]
+        )
     for bad_url in ("javascript:alert(1)", "https://evil.example/x.jpg", "/storage/covers/../secret.png"):
         with pytest.raises(ValidationError):
-            PlaceCreate(
-                name="Bad cover",
-                longitude=0,
-                latitude=0,
-                country_name="Singapore",
-                country_iso="SGP",
-                province_name="Central",
-                province_code="SG-01",
-                cover_image=bad_url,
-            )
+            PlaceUpdate(cover_image=bad_url)
 
 
 def test_place_update_rejects_explicit_null_for_non_nullable_fields():
@@ -129,12 +132,25 @@ def test_sanitize_image_preserves_palette_png_transparency():
         assert after.getpixel((8, 8))[3] == 255
 
 
-def test_parse_bbox_and_fill_month_gaps():
+def test_sanitize_image_rejects_animated_gif_total_pixel_bomb():
+    frames = [Image.new("RGB", (100, 100), color=(i * 40, 20, 20)) for i in range(5)]
+    buf = BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=50, loop=0)
+
+    # Single frame is 10,000 px (< 25,000), but 5 frames = 50,000 px (> 25,000) -> rejected.
+    with pytest.raises(HTTPException) as exc:
+        sanitize_and_reencode_image(buf.getvalue(), max_pixels=25_000)
+    assert exc.value.status_code == 422
+
+
+def test_parse_bbox_escape_like_and_fill_month_gaps():
     assert _parse_bbox("-10, 20, 30, 40") == (-10.0, 20.0, 30.0, 40.0)
     for invalid in ("1,2,3", "a,b,c,d", "200,0,10,10", "10,10,5,20", "nan,0,1,1", "0,0,inf,1"):
         with pytest.raises(HTTPException) as exc:
             _parse_bbox(invalid)
         assert exc.value.status_code == 422
+
+    assert escape_like(r"100%_a\b") == r"100\%\_a\\b"
 
     filled = _fill_month_gaps([("2025-11", 2), ("2026-02", 1)])
     assert [(p.month, p.count, p.cumulative) for p in filled] == [

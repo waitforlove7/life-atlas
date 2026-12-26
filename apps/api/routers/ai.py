@@ -4,7 +4,7 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,11 +38,16 @@ async def chat(
 
 @router.post("/chat/stream")
 async def chat_stream(
-    payload: ChatRequest, db: AsyncSession = Depends(get_db)
+    request: Request,
+    payload: ChatRequest,
+    db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     async def event_generator():
         try:
             async for item in assistant_service.stream_chat(db, payload):
+                if await request.is_disconnected():
+                    logger.info("AI chat stream client disconnected")
+                    return
                 yield _format_sse(item["event"], item["data"])
         except LLMError as exc:
             yield _format_sse("error", {"detail": str(exc)})

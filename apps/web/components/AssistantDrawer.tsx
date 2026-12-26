@@ -10,6 +10,7 @@ import {
   PLACE_STATUS_OPTIONS,
   generateAiRecap,
   getAiStatus,
+  getCountriesGeoJson,
   getJson,
   sendJson,
   streamAiChat,
@@ -17,6 +18,7 @@ import {
   type AiChatHistoryMessage,
   type AiRecapResponse,
   type AiStatus,
+  type BoundaryCollection,
   type CreatePlaceProposalData,
   type GeoLookupResult,
   type PlaceDetail,
@@ -37,6 +39,7 @@ interface ChatTurn {
   toolCalls?: ToolCallTrace[];
   activeTool?: string | null;
   streaming?: boolean;
+  aborted?: boolean;
   error?: boolean;
 }
 
@@ -60,8 +63,9 @@ interface CountryOption {
   name: string;
 }
 
-interface BoundaryCollection {
-  features: Array<{ properties?: Record<string, unknown> }>;
+interface ProvinceOption {
+  code: string;
+  name: string;
 }
 
 const MODE_OPTIONS = [
@@ -108,7 +112,83 @@ function CreatePlaceProposalCard({
   const [matching, setMatching] = useState(false);
   const [status, setStatus] = useState<'pending' | 'saved' | 'dismissed'>('pending');
   const [error, setError] = useState<string | null>(null);
+  const [showManualRegion, setShowManualRegion] = useState(
+    !proposal.data.country_iso || !proposal.data.province_code,
+  );
+  const [countries, setCountries] = useState<CountryOption[]>([]);
+  const [provinces, setProvinces] = useState<ProvinceOption[]>([]);
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (!showManualRegion || countries.length > 0) return;
+    let active = true;
+    void getCountriesGeoJson()
+      .then((data) => {
+        if (!active) return;
+        const list = data.features
+          .map((feature) => ({
+            iso: String(feature.properties?.iso_code || ''),
+            name: String(feature.properties?.name || ''),
+          }))
+          .filter((item) => item.iso && item.name)
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+        setCountries(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [showManualRegion, countries.length]);
+
+  async function handleManualCountryChange(iso: string) {
+    setError(null);
+    const matchedCountry = countries.find((item) => item.iso === iso);
+    if (!matchedCountry) {
+      setProvinces([]);
+      setDraft((prev) => ({
+        ...prev,
+        country_name: null,
+        country_iso: null,
+        province_name: null,
+        province_code: null,
+      }));
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      country_name: matchedCountry.name,
+      country_iso: matchedCountry.iso,
+      province_name: null,
+      province_code: null,
+    }));
+    try {
+      const data = await getJson<BoundaryCollection>(`/data/admin1/${iso}.geojson`);
+      const list = data.features
+        .map((feature) => ({
+          code: String(feature.properties?.code || ''),
+          name: String(feature.properties?.name || ''),
+        }))
+        .filter((item) => item.code && item.name)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      setProvinces(list);
+      if (list.length === 0) {
+        setDraft((prev) => ({
+          ...prev,
+          province_name: matchedCountry.name,
+          province_code: `${matchedCountry.iso}-00`,
+        }));
+      }
+    } catch {
+      // Territories without ADM1 GeoJSON files remain selectable via synthetic country-level code.
+      const fallback = { code: `${matchedCountry.iso}-00`, name: matchedCountry.name };
+      setProvinces([fallback]);
+      setDraft((prev) => ({
+        ...prev,
+        province_name: fallback.name,
+        province_code: fallback.code,
+      }));
+    }
+  }
 
   const update = <K extends keyof CreatePlaceProposalData>(
     key: K,
@@ -160,25 +240,30 @@ function CreatePlaceProposalCard({
       const matched = await getJson<GeoLookupResult>(
         `${API_URL}/geo/lookup?lng=${encodeURIComponent(lng)}&lat=${encodeURIComponent(lat)}`,
       );
+      const resolvedProvinceName = matched.province_name || matched.country_name;
+      const resolvedProvinceCode = matched.province_code || `${matched.country_iso}-00`;
       setDraft((prev) => ({
         ...prev,
         longitude: lng,
         latitude: lat,
         country_name: matched.country_name,
         country_iso: matched.country_iso,
-        province_name: matched.province_name,
-        province_code: matched.province_code,
+        province_name: resolvedProvinceName,
+        province_code: resolvedProvinceCode,
       }));
-      if (reportErrors && (!matched.province_code || !matched.province_name)) {
-        setError('Country matched, but no province boundary covers these coordinates.');
-      }
-      return matched;
+      setShowManualRegion(false);
+      return {
+        ...matched,
+        province_name: resolvedProvinceName,
+        province_code: resolvedProvinceCode,
+      };
     } catch (cause) {
+      setShowManualRegion(true);
       if (reportErrors) {
         setError(
           cause instanceof Error
             ? cause.message
-            : 'Could not match country and province from these coordinates.',
+            : 'Coordinates fell outside land boundaries. Choose Country and Province below.',
         );
       }
       return null;
@@ -215,7 +300,8 @@ function CreatePlaceProposalCard({
       }
 
       if (!countryIso || !countryName || !provinceCode || !provinceName) {
-        setError('Could not match country and province from these coordinates.');
+        setShowManualRegion(true);
+        setError('Coordinates fell outside land boundaries. Choose Country and Province below.');
         return;
       }
 
@@ -342,22 +428,75 @@ function CreatePlaceProposalCard({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-sm)] text-[var(--text-muted)]">
           <span>{regionLabel || 'Region will be matched on save'}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              const coords = parseCoords();
-              if (!coords) {
-                setError('Enter valid longitude (-180 to 180) and latitude (-90 to 90).');
-                return;
-              }
-              void resolveRegion(coords.longitude, coords.latitude, true);
-            }}
-            disabled={matching || saving}
-          >
-            {matching ? 'Matching...' : 'Match coordinates'}
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowManualRegion((prev) => !prev)}
+              disabled={matching || saving}
+            >
+              {showManualRegion ? 'Hide region' : 'Choose region'}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const coords = parseCoords();
+                if (!coords) {
+                  setError('Enter valid longitude (-180 to 180) and latitude (-90 to 90).');
+                  return;
+                }
+                void resolveRegion(coords.longitude, coords.latitude, true);
+              }}
+              disabled={matching || saving}
+            >
+              {matching ? 'Matching...' : 'Match coordinates'}
+            </Button>
+          </div>
         </div>
+
+        {showManualRegion && (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <FieldLabel>
+              Country
+              <Select
+                value={draft.country_iso ?? ''}
+                onChange={(event) => void handleManualCountryChange(event.target.value)}
+                className="bg-[var(--surface-solid)]"
+              >
+                <option value="">Choose country</option>
+                {countries.map((item) => (
+                  <option key={item.iso} value={item.iso}>
+                    {item.name}
+                  </option>
+                ))}
+              </Select>
+            </FieldLabel>
+            <FieldLabel>
+              Province / State
+              <Select
+                value={draft.province_code ?? ''}
+                onChange={(event) => {
+                  const matched = provinces.find((item) => item.code === event.target.value);
+                  setDraft((prev) => ({
+                    ...prev,
+                    province_code: matched?.code ?? null,
+                    province_name: matched?.name ?? null,
+                  }));
+                }}
+                disabled={!draft.country_iso}
+                className="bg-[var(--surface-solid)]"
+              >
+                <option value="">Choose province</option>
+                {provinces.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.name}
+                  </option>
+                ))}
+              </Select>
+            </FieldLabel>
+          </div>
+        )}
 
         <FieldLabel>
           Description
@@ -516,7 +655,6 @@ export default function AssistantDrawer({
 }: AssistantDrawerProps) {
   const [mode, setMode] = useState<AssistantMode>('chat');
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
-  const [statusLoading, setStatusLoading] = useState(false);
 
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');
@@ -543,11 +681,7 @@ export default function AssistantDrawer({
   useEffect(() => {
     if (!open || fetchedStatusRef.current) return;
     const controller = new AbortController();
-    Promise.resolve()
-      .then(() => {
-        if (!controller.signal.aborted) setStatusLoading(true);
-        return getAiStatus(controller.signal);
-      })
+    getAiStatus(controller.signal)
       .then((nextStatus) => {
         if (!controller.signal.aborted) {
           fetchedStatusRef.current = true;
@@ -563,18 +697,16 @@ export default function AssistantDrawer({
             message: 'Unable to check assistant configuration right now.',
           });
         }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setStatusLoading(false);
       });
     return () => controller.abort();
   }, [open]);
 
   useEffect(() => {
     if (!open || mode !== 'recap' || countries.length > 0) return;
-    const controller = new AbortController();
-    getJson<BoundaryCollection>('/data/countries.geojson', controller.signal)
+    let active = true;
+    void getCountriesGeoJson()
       .then((data) => {
+        if (!active) return;
         const list = data.features
           .map((feature) => ({
             iso: String(feature.properties?.iso_code || ''),
@@ -585,7 +717,9 @@ export default function AssistantDrawer({
         setCountries(list);
       })
       .catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      active = false;
+    };
   }, [open, mode, countries.length]);
 
   useEffect(() => {
@@ -611,7 +745,9 @@ export default function AssistantDrawer({
     if (!trimmed || sending) return;
 
     const history: AiChatHistoryMessage[] = turns
-      .filter((turn) => !turn.error && !turn.streaming && turn.content.trim().length > 0)
+      .filter(
+        (turn) => !turn.error && !turn.streaming && !turn.aborted && turn.content.trim().length > 0,
+      )
       .slice(-12)
       .map((turn) => ({ role: turn.role, content: turn.content }));
 
@@ -701,7 +837,7 @@ export default function AssistantDrawer({
             if (!turn.content.trim() && (!turn.toolCalls || turn.toolCalls.length === 0)) {
               return [];
             }
-            return [{ ...turn, activeTool: null, streaming: false }];
+            return [{ ...turn, activeTool: null, streaming: false, aborted: true }];
           }),
         );
       } else {
@@ -780,7 +916,7 @@ export default function AssistantDrawer({
         </div>
       </header>
 
-      {!statusLoading && aiStatus && !aiStatus.configured && (
+      {aiStatus && !aiStatus.configured && (
         <div className="shrink-0 border-b border-[var(--border)] bg-[var(--surface-muted)] px-5 py-3 text-[length:var(--text-sm)] text-[var(--text-muted)]">
           <p className="font-medium text-[var(--text)]">Model provider is not configured</p>
           <p className="mt-0.5 leading-relaxed">
